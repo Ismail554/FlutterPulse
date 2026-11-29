@@ -1,0 +1,29 @@
+# Build artifacts
+build/
+.build/
+DerivedData/
+
+# Module cache
+ModuleCache/
+*.swiftmodule
+
+# macOS system files
+.DS_Store
+*.swp
+*~
+
+# Xcode
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+
+# App bundle (built output)
+*.app
+
+# Temporary files
+/tmp/
+*.tmp
+
+# IDE
+.vscode/
+.idea/
