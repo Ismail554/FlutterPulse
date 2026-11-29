@@ -19,6 +19,259 @@ enum CloudBackupService {
         let restoredWorkspace: Bool
     }
 
+    struct PortfolioRestoreSummary: Sendable {
+        let restoredWorkspace: Bool
+        let stagedProjectSecretsCount: Int
+        let totalStagedSecretFiles: Int
+    }
+
+    // MARK: - Portable Multi-Project Portfolio Bundle (Cross-Device Sync)
+
+    nonisolated static var stagedSecretsRootURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/FlutterPulse/staged_portfolio_secrets", isDirectory: true)
+    }
+
+    nonisolated static func stagedSecretsCount(for projectID: UUID) -> Int {
+        let dir = stagedSecretsRootURL.appendingPathComponent(projectID.uuidString, isDirectory: true)
+        guard FileManager.default.fileExists(atPath: dir.path),
+              let enumerator = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.isRegularFileKey]) else {
+            return 0
+        }
+        var count = 0
+        for case let url as URL in enumerator {
+            if (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    nonisolated static func createPortfolioBundle(
+        projects: [ManagedProject],
+        secretsByProjectID: [UUID: [TrackedSecretFile]],
+        storeFileURL: URL,
+        password: String?,
+        deviceName: String
+    ) throws -> BundleResult {
+        let fm = FileManager.default
+        let tmpDir = fm.temporaryDirectory.appendingPathComponent("flutterpulse_portfolio_\(UUID().uuidString)", isDirectory: true)
+        let stageDir = tmpDir.appendingPathComponent("portfolio", isDirectory: true)
+        try fm.createDirectory(at: stageDir, withIntermediateDirectories: true)
+
+        var totalBytes: Int64 = 0
+        var totalFiles = 0
+
+        // 1. Copy full PM workspace store (contains managedProjects, tasks, logs, R&D, meetings, links, assets)
+        if fm.fileExists(atPath: storeFileURL.path) {
+            let dst = stageDir.appendingPathComponent("pm_store.json")
+            try fm.copyItem(at: storeFileURL, to: dst)
+            let attrs = try? fm.attributesOfItem(atPath: storeFileURL.path)
+            totalBytes += (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            totalFiles += 1
+        }
+
+        // 2. Copy secrets for every active/recent project keyed by project UUID so they survive path changes across Macs
+        let secretsRoot = stageDir.appendingPathComponent("project-secrets", isDirectory: true)
+        var projectManifest: [[String: Any]] = []
+
+        for proj in projects {
+            let files = secretsByProjectID[proj.id] ?? []
+            var relPaths: [String] = []
+            if !files.isEmpty {
+                let projSecDir = secretsRoot.appendingPathComponent(proj.id.uuidString, isDirectory: true)
+                for sec in files {
+                    let src = URL(fileURLWithPath: sec.absolutePath)
+                    guard fm.fileExists(atPath: src.path) else { continue }
+                    let dst = projSecDir.appendingPathComponent(sec.relativePath)
+                    try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    if fm.fileExists(atPath: dst.path) { try fm.removeItem(at: dst) }
+                    try fm.copyItem(at: src, to: dst)
+                    totalBytes += sec.sizeBytes
+                    totalFiles += 1
+                    relPaths.append(sec.relativePath)
+                }
+            }
+            projectManifest.append([
+                "id": proj.id.uuidString,
+                "name": proj.name,
+                "state": proj.state.rawValue,
+                "gitRemoteURL": proj.gitRemoteURL,
+                "secretFiles": relPaths
+            ])
+        }
+
+        let manifest: [String: Any] = [
+            "formatVersion": 3,
+            "kind": "portfolio",
+            "deviceName": deviceName,
+            "createdAt": ISO8601DateFormatter().string(from: Date()),
+            "projects": projectManifest
+        ]
+        let manifestData = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
+        try manifestData.write(to: stageDir.appendingPathComponent("portfolio-manifest.json"))
+
+        let tarURL = tmpDir.appendingPathComponent("portfolio.tar.gz")
+        let tarProc = Process()
+        tarProc.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        tarProc.arguments = ["-czf", tarURL.path, "-C", tmpDir.path, "portfolio"]
+        try tarProc.run()
+        tarProc.waitUntilExit()
+        guard tarProc.terminationStatus == 0 else {
+            try? fm.removeItem(at: tmpDir)
+            throw makeError("Failed to archive portfolio bundle.")
+        }
+
+        if let password, !password.isEmpty {
+            let encURL = tmpDir.appendingPathComponent("portfolio.tar.gz.enc")
+            let encProc = Process()
+            encProc.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
+            encProc.arguments = ["enc", "-aes-256-cbc", "-salt", "-pbkdf2", "-in", tarURL.path, "-out", encURL.path, "-pass", "stdin"]
+            let inPipe = Pipe()
+            encProc.standardInput = inPipe
+            encProc.standardError = Pipe()
+            try encProc.run()
+            if let pwData = (password + "\n").data(using: .utf8) {
+                inPipe.fileHandleForWriting.write(pwData)
+            }
+            inPipe.fileHandleForWriting.closeFile()
+            encProc.waitUntilExit()
+            guard encProc.terminationStatus == 0 else {
+                try? fm.removeItem(at: tmpDir)
+                throw makeError("AES-256 encryption of portfolio bundle failed.")
+            }
+            return BundleResult(archiveURL: encURL, tempDir: tmpDir, fileCount: totalFiles, totalRawBytes: totalBytes, encrypted: true)
+        }
+
+        return BundleResult(archiveURL: tarURL, tempDir: tmpDir, fileCount: totalFiles, totalRawBytes: totalBytes, encrypted: false)
+    }
+
+    nonisolated static func restorePortfolioBundle(
+        archiveData: Data,
+        isEncrypted: Bool,
+        password: String?,
+        storeFileURL: URL,
+        stagedSecretsRoot: URL = stagedSecretsRootURL
+    ) throws -> PortfolioRestoreSummary {
+        let fm = FileManager.default
+        let tmpDir = fm.temporaryDirectory.appendingPathComponent("flutterpulse_portfolio_pull_\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpDir) }
+
+        let tarURL = tmpDir.appendingPathComponent("portfolio.tar.gz")
+        if isEncrypted {
+            guard let password, !password.isEmpty else {
+                throw makeError("Decryption password is required to pull this encrypted portfolio.")
+            }
+            let encURL = tmpDir.appendingPathComponent("portfolio.tar.gz.enc")
+            try archiveData.write(to: encURL)
+            let decProc = Process()
+            decProc.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
+            decProc.arguments = ["enc", "-d", "-aes-256-cbc", "-pbkdf2", "-in", encURL.path, "-out", tarURL.path, "-pass", "stdin"]
+            let inPipe = Pipe()
+            decProc.standardInput = inPipe
+            decProc.standardError = Pipe()
+            try decProc.run()
+            if let pwData = (password + "\n").data(using: .utf8) {
+                inPipe.fileHandleForWriting.write(pwData)
+            }
+            inPipe.fileHandleForWriting.closeFile()
+            decProc.waitUntilExit()
+            guard decProc.terminationStatus == 0 else {
+                throw makeError("Incorrect password or corrupted portfolio archive.")
+            }
+        } else {
+            try archiveData.write(to: tarURL)
+        }
+
+        let untar = Process()
+        untar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        untar.arguments = ["-xzf", tarURL.path, "-C", tmpDir.path]
+        try untar.run()
+        untar.waitUntilExit()
+        guard untar.terminationStatus == 0 else {
+            throw makeError("Failed to extract portfolio archive.")
+        }
+
+        // Accept either portfolio/ (v3 portfolio bundle) or payload/ (v2 single-project bundle)
+        let portfolioDir = fm.fileExists(atPath: tmpDir.appendingPathComponent("portfolio").path)
+            ? tmpDir.appendingPathComponent("portfolio", isDirectory: true)
+            : tmpDir.appendingPathComponent("payload", isDirectory: true)
+
+        var restoredWS = false
+        let wsFile = portfolioDir.appendingPathComponent("pm_store.json")
+        if fm.fileExists(atPath: wsFile.path) {
+            try fm.createDirectory(at: storeFileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if fm.fileExists(atPath: storeFileURL.path) { try fm.removeItem(at: storeFileURL) }
+            try fm.copyItem(at: wsFile, to: storeFileURL)
+            restoredWS = true
+        }
+
+        // Stage per-project secrets securely (chmod 0700) so cloning any project auto-hydrates them
+        var stagedProjects = 0
+        var stagedFiles = 0
+        let extractedSecretsRoot = portfolioDir.appendingPathComponent("project-secrets", isDirectory: true)
+        if fm.fileExists(atPath: extractedSecretsRoot.path) {
+            try fm.createDirectory(at: stagedSecretsRoot, withIntermediateDirectories: true)
+            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stagedSecretsRoot.path)
+
+            let projectDirs = (try? fm.contentsOfDirectory(at: extractedSecretsRoot, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+            for pDir in projectDirs {
+                guard (try? pDir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+                let destPDir = stagedSecretsRoot.appendingPathComponent(pDir.lastPathComponent, isDirectory: true)
+                if fm.fileExists(atPath: destPDir.path) { try? fm.removeItem(at: destPDir) }
+                try fm.copyItem(at: pDir, to: destPDir)
+                stagedProjects += 1
+
+                if let en = fm.enumerator(at: destPDir, includingPropertiesForKeys: [.isRegularFileKey]) {
+                    for case let f as URL in en {
+                        if (try? f.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                            stagedFiles += 1
+                        }
+                    }
+                }
+            }
+        }
+
+        return PortfolioRestoreSummary(
+            restoredWorkspace: restoredWS,
+            stagedProjectSecretsCount: stagedProjects,
+            totalStagedSecretFiles: stagedFiles
+        )
+    }
+
+    nonisolated static func hydrateStagedSecrets(
+        projectID: UUID,
+        into targetProjectPath: String,
+        stagedSecretsRoot: URL = stagedSecretsRootURL,
+        removeStagedAfterHydrate: Bool = false
+    ) throws -> Int {
+        let fm = FileManager.default
+        let srcDir = stagedSecretsRoot.appendingPathComponent(projectID.uuidString, isDirectory: true).resolvingSymlinksInPath()
+        guard fm.fileExists(atPath: srcDir.path) else { return 0 }
+
+        let basePrefix = srcDir.path.hasSuffix("/") ? srcDir.path : srcDir.path + "/"
+        var copied = 0
+        if let enumerator = fm.enumerator(at: srcDir, includingPropertiesForKeys: [.isRegularFileKey]) {
+            for case let fileURL as URL in enumerator {
+                guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+                let resolvedFilePath = fileURL.resolvingSymlinksInPath().path
+                guard resolvedFilePath.hasPrefix(basePrefix) else { continue }
+                let relPath = String(resolvedFilePath.dropFirst(basePrefix.count))
+                let dstURL = URL(fileURLWithPath: targetProjectPath).appendingPathComponent(relPath)
+                try fm.createDirectory(at: dstURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if fm.fileExists(atPath: dstURL.path) { try fm.removeItem(at: dstURL) }
+                try fm.copyItem(at: fileURL, to: dstURL)
+                copied += 1
+            }
+        }
+
+        if removeStagedAfterHydrate && copied > 0 {
+            try? fm.removeItem(at: srcDir)
+        }
+        return copied
+    }
+
     // MARK: - Credentials Storage (Isolated 0600 file, never backed up in pm_store.json)
 
     nonisolated static var credentialsURL: URL {
@@ -492,17 +745,28 @@ enum CloudBackupService {
             throw makeError("Refused upload: '\(cleanRepo)' is PUBLIC. Use a private repo only.")
         }
 
-        let payload: [String: Any] = [
+        let targetBranch = branch.isEmpty ? "main" : branch
+        var payload: [String: Any] = [
             "message": commitMessage,
             "content": data.base64EncodedString(),
-            "branch": branch.isEmpty ? "main" : branch
+            "branch": targetBranch
         ]
+
+        // If the remote file already exists (e.g. latest-portfolio.tar.gz.enc), pass its current SHA to update cleanly
+        let apiPath = "repos/\(cleanRepo)/contents/\(remotePath)"
+        let existingCheck = runProcess(gh, args: ["api", "\(apiPath)?ref=\(targetBranch)", "--jq", ".sha"])
+        if existingCheck.code == 0 {
+            let existingSHA = existingCheck.out.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !existingSHA.isEmpty && existingSHA != "null" {
+                payload["sha"] = existingSHA
+            }
+        }
+
         let payloadData = try JSONSerialization.data(withJSONObject: payload)
         let tmpJSON = FileManager.default.temporaryDirectory.appendingPathComponent("gh_upload_\(UUID().uuidString).json")
         try payloadData.write(to: tmpJSON)
         defer { try? FileManager.default.removeItem(at: tmpJSON) }
 
-        let apiPath = "repos/\(cleanRepo)/contents/\(remotePath)"
         let res = runProcess(gh, args: ["api", "--method", "PUT", apiPath, "--input", tmpJSON.path])
         guard res.code == 0 else {
             throw makeError("GitHub upload failed: \(res.err.isEmpty ? res.out : res.err)")

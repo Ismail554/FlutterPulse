@@ -300,6 +300,28 @@ final class WebAdminServer: ObservableObject {
         case ("POST", "/api/pm/cloud/restore"):
             return handleCloudRestore(body: request.body)
 
+        // Portable Portfolio & Cross-Device Sync
+        case ("GET", "/api/portfolio"):
+            return handlePortfolioState()
+        case ("POST", "/api/portfolio/register"):
+            return handlePortfolioRegister(body: request.body)
+        case ("PATCH", "/api/portfolio/project"):
+            return handlePortfolioUpdate(body: request.body)
+        case ("DELETE", "/api/portfolio/project"):
+            return handleDeleteByID(idStr: request.query["id"]) { pmStore?.deleteManagedProject($0) }
+        case ("POST", "/api/portfolio/clone"):
+            return handlePortfolioClone(body: request.body)
+        case ("POST", "/api/portfolio/clone-all"):
+            return handlePortfolioCloneAll(body: request.body)
+        case ("POST", "/api/portfolio/relink"):
+            return handlePortfolioRelink(body: request.body)
+        case ("POST", "/api/portfolio/clone-root"):
+            return handlePortfolioCloneRoot(body: request.body)
+        case ("POST", "/api/portfolio/sync"):
+            return handlePortfolioSync(body: request.body)
+        case ("POST", "/api/portfolio/pull"):
+            return handlePortfolioPull(body: request.body)
+
         default:
             return jsonResponse(["error": "Not found: \(request.method) \(request.path)"], status: "404 Not Found")
         }
@@ -655,6 +677,7 @@ final class WebAdminServer: ObservableObject {
         }
         UserDefaults.standard.set(path, forKey: "selectedProjectPath")
         monitor?.refreshEnvironment(customProjectPath: path)
+        pmStore?.registerOrTouchProject(path: path)
         pmStore?.scanSecrets(for: path)
         pmStore?.refreshProjectContext(for: path)
         return jsonResponse(["ok": true, "selectedProjectPath": path])
@@ -964,6 +987,139 @@ final class WebAdminServer: ObservableObject {
             return jsonResponse(["error": "Invalid UUID"], status: "400 Bad Request")
         }
         action(id)
+        return jsonResponse(["ok": true])
+    }
+
+    // MARK: - Portable Portfolio & Cross-Device Sync Handlers
+
+    private func handlePortfolioState() -> HTTPResponse {
+        guard let pmStore else {
+            return jsonResponse(["error": "PM store unavailable"], status: "503 Service Unavailable")
+        }
+        if let discovered = monitor?.discoveredProjects {
+            pmStore.syncDiscoveredProjects(discovered)
+        }
+        let iso = ISO8601DateFormatter()
+        let items: [[String: Any]] = pmStore.sortedManagedProjects.map { p in
+            let tasks = pmStore.tasks(for: p.localPath)
+            let doneTasks = tasks.filter { $0.status == .completed }.count
+            return [
+                "id": p.id.uuidString,
+                "name": p.name,
+                "localPath": p.localPath,
+                "gitRemoteURL": p.gitRemoteURL,
+                "browserURL": p.browserURL,
+                "defaultBranch": p.defaultBranch,
+                "state": p.state.rawValue,
+                "stack": p.stack,
+                "notes": p.notes,
+                "isPinned": p.isPinned,
+                "existsLocally": p.existsLocally,
+                "lastOpenedAt": iso.string(from: p.lastOpenedAt),
+                "lastSyncedSecretsCount": p.lastSyncedSecretsCount,
+                "stagedSecretsCount": CloudBackupService.stagedSecretsCount(for: p.id),
+                "tasksDone": doneTasks,
+                "tasksTotal": tasks.count,
+                "rndCount": pmStore.rndEntries(for: p.localPath).count,
+                "meetingsCount": pmStore.meetings(for: p.localPath).count
+            ]
+        }
+
+        return jsonResponse([
+            "deviceName": Host.current().localizedName ?? "This Mac",
+            "defaultCloneDirectory": pmStore.resolvedDefaultCloneDirectory,
+            "lastPortfolioSyncAt": pmStore.data.lastPortfolioSyncAt.map { iso.string(from: $0) } ?? "",
+            "lastSyncedDeviceName": pmStore.data.lastSyncedDeviceName,
+            "cloudProvider": pmStore.data.cloudConfig.provider.rawValue,
+            "isBusy": pmStore.portfolioIsBusy,
+            "statusMessage": pmStore.portfolioStatusMessage,
+            "projects": items
+        ])
+    }
+
+    private func handlePortfolioRegister(body: Data) -> HTTPResponse {
+        guard let pmStore, let obj = decodeJSON(body) else {
+            return jsonResponse(["error": "Invalid JSON"], status: "400 Bad Request")
+        }
+        let name = obj["name"] as? String ?? ""
+        let remote = obj["gitRemoteURL"] as? String ?? ""
+        let localPath = obj["localPath"] as? String ?? ""
+        guard !name.isEmpty || !remote.isEmpty || !localPath.isEmpty else {
+            return jsonResponse(["error": "Provide a project name, Git URL, or local path"], status: "400 Bad Request")
+        }
+        pmStore.addRemoteProject(
+            name: name,
+            gitRemoteURL: remote,
+            localPath: localPath,
+            state: ManagedProjectState(rawValue: obj["state"] as? String ?? "") ?? .active,
+            stack: obj["stack"] as? String ?? "Flutter",
+            notes: obj["notes"] as? String ?? ""
+        )
+        return jsonResponse(["ok": true], status: "201 Created")
+    }
+
+    private func handlePortfolioUpdate(body: Data) -> HTTPResponse {
+        guard let pmStore, let obj = decodeJSON(body),
+              let id = (obj["id"] as? String).flatMap(UUID.init) else {
+            return jsonResponse(["error": "Invalid project ID"], status: "400 Bad Request")
+        }
+        if let stStr = obj["state"] as? String, let st = ManagedProjectState(rawValue: stStr) {
+            pmStore.updateProjectState(id, state: st)
+        }
+        if (obj["togglePin"] as? Bool) == true {
+            pmStore.togglePinProject(id)
+        }
+        pmStore.updateProjectMetadata(
+            id,
+            gitRemoteURL: obj["gitRemoteURL"] as? String,
+            stack: obj["stack"] as? String,
+            notes: obj["notes"] as? String
+        )
+        return jsonResponse(["ok": true])
+    }
+
+    private func handlePortfolioClone(body: Data) -> HTTPResponse {
+        guard let pmStore, let obj = decodeJSON(body),
+              let id = (obj["id"] as? String).flatMap(UUID.init) else {
+            return jsonResponse(["error": "Invalid project ID"], status: "400 Bad Request")
+        }
+        pmStore.cloneAndHydrateProject(id, cloneRoot: obj["cloneRoot"] as? String)
+        return jsonResponse(["ok": true])
+    }
+
+    private func handlePortfolioCloneAll(body: Data) -> HTTPResponse {
+        let obj = decodeJSON(body)
+        pmStore?.cloneAllMissingActiveProjects(cloneRoot: obj?["cloneRoot"] as? String)
+        return jsonResponse(["ok": true])
+    }
+
+    private func handlePortfolioRelink(body: Data) -> HTTPResponse {
+        guard let pmStore, let obj = decodeJSON(body),
+              let id = (obj["id"] as? String).flatMap(UUID.init),
+              let newPath = obj["newPath"] as? String, !newPath.isEmpty else {
+            return jsonResponse(["error": "id and newPath required"], status: "400 Bad Request")
+        }
+        pmStore.relinkProject(id, newPath: newPath)
+        return jsonResponse(["ok": true])
+    }
+
+    private func handlePortfolioCloneRoot(body: Data) -> HTTPResponse {
+        guard let pmStore, let obj = decodeJSON(body), let path = obj["path"] as? String, !path.isEmpty else {
+            return jsonResponse(["error": "path required"], status: "400 Bad Request")
+        }
+        pmStore.setDefaultCloneDirectory(path)
+        return jsonResponse(["ok": true])
+    }
+
+    private func handlePortfolioSync(body: Data) -> HTTPResponse {
+        let obj = decodeJSON(body)
+        pmStore?.syncPortfolioToCloud(password: obj?["password"] as? String)
+        return jsonResponse(["ok": true])
+    }
+
+    private func handlePortfolioPull(body: Data) -> HTTPResponse {
+        let obj = decodeJSON(body)
+        pmStore?.pullPortfolioFromCloud(password: obj?["password"] as? String, remoteKey: obj?["remoteKey"] as? String)
         return jsonResponse(["ok": true])
     }
 

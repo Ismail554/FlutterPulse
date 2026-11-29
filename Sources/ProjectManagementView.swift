@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 enum PMSubTab: String, CaseIterable, Identifiable {
+    case portfolio = "Portfolio & Sync"
     case progress = "Progress"
     case tasks = "Tasks"
     case timeline = "Timeline"
@@ -16,6 +17,7 @@ enum PMSubTab: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
+        case .portfolio: return "laptopcomputer.and.iphone"
         case .progress: return "chart.pie"
         case .tasks: return "checklist"
         case .timeline: return "calendar.day.timeline.left"
@@ -51,7 +53,7 @@ struct ProjectManagementView: View {
     @ObservedObject var pmStore: ProjectManagementStore
 
     @AppStorage("selectedProjectPath") private var selectedProjectPath = ""
-    @State private var subTab: PMSubTab = .progress
+    @State private var subTab: PMSubTab = .portfolio
 
     // Task form state
     @State private var taskViewMode: PMTaskViewMode = .list
@@ -133,6 +135,7 @@ struct ProjectManagementView: View {
                             ForEach(monitor.discoveredProjects) { proj in
                                 Button(proj.name) {
                                     selectedProjectPath = proj.path
+                                    pmStore.registerOrTouchProject(path: proj.path)
                                     pmStore.scanSecrets(for: proj.path)
                                     pmStore.refreshProjectContext(for: proj.path)
                                 }
@@ -144,6 +147,7 @@ struct ProjectManagementView: View {
                         pickFolder { url in
                             selectedProjectPath = url.path
                             monitor.refreshEnvironment(customProjectPath: url.path)
+                            pmStore.registerOrTouchProject(path: url.path)
                             pmStore.scanSecrets(for: url.path)
                             pmStore.refreshProjectContext(for: url.path)
                         }
@@ -176,11 +180,21 @@ struct ProjectManagementView: View {
 
             Divider()
 
-            if activeProjectPath.isEmpty {
+            if subTab == .portfolio {
+                ProjectPortfolioView(
+                    monitor: monitor,
+                    pmStore: pmStore,
+                    selectedProjectPath: $selectedProjectPath,
+                    subTab: $subTab
+                )
+            } else if subTab == .secrets {
+                secretsView
+            } else if activeProjectPath.isEmpty {
                 emptyProjectState
             } else {
                 Group {
                     switch subTab {
+                    case .portfolio: EmptyView()
                     case .progress: progressView
                     case .tasks: tasksView
                     case .timeline: timelineView
@@ -193,10 +207,12 @@ struct ProjectManagementView: View {
                     }
                 }
                 .onAppear {
+                    pmStore.registerOrTouchProject(path: activeProjectPath)
                     pmStore.scanSecrets(for: activeProjectPath)
                     pmStore.refreshProjectContext(for: activeProjectPath)
                 }
                 .onChange(of: activeProjectPath) { _, newVal in
+                    pmStore.registerOrTouchProject(path: newVal)
                     pmStore.scanSecrets(for: newVal)
                     pmStore.refreshProjectContext(for: newVal)
                 }

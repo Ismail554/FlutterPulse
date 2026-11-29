@@ -298,6 +298,7 @@
       </div>
     </div>
     <button class="nav-btn active" data-tab="overview">📊 Live Overview</button>
+    <button class="nav-btn" data-tab="portfolio">🚀 Portfolio &amp; Devices</button>
     <button class="nav-btn" data-tab="emulators">📱 Emulators &amp; Runner</button>
     <button class="nav-btn" data-tab="tasks">✅ Tasks &amp; Kanban</button>
     <button class="nav-btn" data-tab="timeline">📅 Timeline &amp; Logs</button>
@@ -398,6 +399,62 @@
               <tbody id="procTable"></tbody>
             </table>
           </div>
+        </div>
+      </section>
+
+      <!-- 1B. PORTABLE PORTFOLIO & NEW DEVICE SYNC -->
+      <section class="section" id="tab-portfolio">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Cross-Device Portfolio Sync &amp; New Mac Bootstrap</div>
+              <div class="metric-sub" id="portfolioSyncMeta">Sync all active &amp; recent projects + encrypted secrets so switching Macs takes 1 click.</div>
+            </div>
+            <span class="pill blue" id="portfolioCloudBadge">Cloudflare R2</span>
+          </div>
+          <div class="form-row">
+            <input id="pCloneRoot" placeholder="Default clone folder on this Mac (e.g., /Users/ismail/Projects)" />
+            <button class="btn fit" onclick="saveCloneRoot()">Save Clone Folder</button>
+          </div>
+          <div class="form-row">
+            <input id="pSyncPass" type="password" placeholder="AES-256 Portfolio Encryption Password" />
+            <button class="btn btn-primary fit" onclick="syncPortfolio()">☁️ Sync All Active &amp; Recent</button>
+            <button class="btn btn-success fit" onclick="pullPortfolio()">⬇️ Pull on New Mac</button>
+            <button class="btn fit" id="btnCloneAllActive" style="display:none;" onclick="cloneAllActive()">⚡ Clone All Active</button>
+          </div>
+          <div id="portfolioStatus" class="metric-sub">—</div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><div class="card-title">Register Local or Remote Git Project</div></div>
+          <div class="form-row">
+            <input id="rpName" placeholder="Project Name (auto-filled if blank)" />
+            <input id="rpStack" placeholder="Stack" value="Flutter" style="max-width:130px;" />
+            <select id="rpState" style="max-width:135px;">
+              <option>Active</option><option>Recent</option><option>On Hold</option><option>Archived</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <input id="rpRemote" placeholder="Git Clone URL (https://github.com/... or git@...)" />
+            <input id="rpLocal" placeholder="Local path (optional)" />
+            <input id="rpNotes" placeholder="Notes (optional)" />
+            <button class="btn btn-primary fit" onclick="registerProject()">+ Register</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title" id="portfolioListTitle">Active &amp; Recent Projects</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;" id="portfolioFilterBar">
+              <button class="btn btn-sm btn-primary" data-pf="All" onclick="setPortfolioFilter('All')">All</button>
+              <button class="btn btn-sm" data-pf="Active" onclick="setPortfolioFilter('Active')">Active</button>
+              <button class="btn btn-sm" data-pf="Recent" onclick="setPortfolioFilter('Recent')">Recent</button>
+              <button class="btn btn-sm" data-pf="On Hold" onclick="setPortfolioFilter('On Hold')">On Hold</button>
+              <button class="btn btn-sm" data-pf="Archived" onclick="setPortfolioFilter('Archived')">Archived</button>
+              <button class="btn btn-sm" data-pf="Missing" onclick="setPortfolioFilter('Missing')">Missing Locally</button>
+            </div>
+          </div>
+          <div id="portfolioProjectsList"></div>
         </div>
       </section>
 
@@ -664,11 +721,15 @@
 <script>
 let overviewData = null;
 let pmData = null;
+let portfolioData = null;
+let portfolioFilter = 'All';
+let cloneRootInitialized = false;
 let cloudFormInitialized = false;
 let activeTab = 'overview';
 
 const tabTitles = {
   overview: 'Live System Overview',
+  portfolio: 'Active & Recent Projects — Cross-Device Sync',
   emulators: 'Emulators & Flutter Command Runner',
   tasks: 'Project Tasks & Kanban Board',
   timeline: 'Timeline & Daily Engineering Logs',
@@ -739,11 +800,13 @@ function fmtDate(iso) {
 
 async function refreshAll() {
   try {
-    const [ov, pm] = await Promise.all([api('GET', '/api/overview'), api('GET', '/api/pm')]);
+    const [ov, pm, pf] = await Promise.all([api('GET', '/api/overview'), api('GET', '/api/pm'), api('GET', '/api/portfolio')]);
     overviewData = ov;
     pmData = pm;
+    portfolioData = pf;
     document.getElementById('connStatus').textContent = 'Connected · Live';
     renderOverview();
+    renderPortfolio();
     renderEmulators();
     renderPM();
   } catch (err) {
@@ -1342,6 +1405,157 @@ async function restoreCloud(key, provider, bucketOrRepo) {
   await api('POST', '/api/pm/cloud/restore', { key, provider, bucketOrRepo, password: pw, restoreWorkspace: true });
   toast('Downloading & restoring backup...');
   setTimeout(refreshAll, 2500);
+}
+
+// Portfolio & Cross-Device Sync
+function setPortfolioFilter(f) {
+  portfolioFilter = f;
+  document.querySelectorAll('#portfolioFilterBar button').forEach(b => {
+    b.className = 'btn btn-sm ' + (b.dataset.pf === f ? 'btn-primary' : '');
+  });
+  renderPortfolio();
+}
+
+function renderPortfolio() {
+  const pf = portfolioData;
+  if (!pf) return;
+  document.getElementById('portfolioCloudBadge').textContent = pf.cloudProvider || 'Cloud';
+  const lastSync = pf.lastPortfolioSyncAt ? `Last synced ${fmtDate(pf.lastPortfolioSyncAt)} from ${pf.lastSyncedDeviceName || pf.deviceName}` : 'Not synced to cloud yet';
+  document.getElementById('portfolioSyncMeta').textContent = `${lastSync} · This Mac: ${pf.deviceName}`;
+  document.getElementById('portfolioStatus').textContent = pf.statusMessage || 'Ready to sync or bootstrap projects.';
+  if (!cloneRootInitialized && pf.defaultCloneDirectory) {
+    document.getElementById('pCloneRoot').value = pf.defaultCloneDirectory;
+    cloneRootInitialized = true;
+  }
+
+  const all = pf.projects || [];
+  const missingActive = all.filter(p => (p.state === 'Active' || p.isPinned) && !p.existsLocally && p.gitRemoteURL);
+  const btnCloneAll = document.getElementById('btnCloneAllActive');
+  btnCloneAll.style.display = missingActive.length ? 'inline-flex' : 'none';
+  btnCloneAll.textContent = `⚡ Clone All Active (${missingActive.length})`;
+
+  const list = all.filter(p => {
+    if (portfolioFilter === 'All') return true;
+    if (portfolioFilter === 'Missing') return !p.existsLocally;
+    return p.state === portfolioFilter;
+  });
+
+  document.getElementById('portfolioListTitle').textContent = `Projects (${list.length} / ${all.length})`;
+  const el = document.getElementById('portfolioProjectsList');
+  if (!list.length) {
+    el.innerHTML = '<div class="metric-sub">No projects in this filter yet. Register a project above or pull your synced portfolio from the cloud.</div>';
+    return;
+  }
+
+  const stateColor = { Active: 'green', Recent: 'blue', 'On Hold': 'orange', Archived: '' };
+  el.innerHTML = list.map(p => `
+    <div class="item-row" style="flex-direction:column;gap:8px;">
+      <div style="display:flex;width:100%;align-items:center;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-sm" style="padding:2px 7px;" onclick="togglePin('${p.id}')">${p.isPinned ? '★' : '☆'}</button>
+        <b style="font-size:14.5px;">${esc(p.name)}</b>
+        <span class="pill">${esc(p.stack)}</span>
+        <select class="btn btn-sm" style="padding:3px 7px;" onchange="changeProjectState('${p.id}', this.value)">
+          ${['Active','Recent','On Hold','Archived'].map(s => `<option ${s===p.state?'selected':''}>${s}</option>`).join('')}
+        </select>
+        <span class="pill ${p.existsLocally ? 'green' : 'orange'}">${p.existsLocally ? '✓ On This Mac' : '↓ Clone Needed'}</span>
+        ${p.stagedSecretsCount > 0 ? `<span class="pill purple">🔒 ${p.stagedSecretsCount} staged secret(s)</span>` : ''}
+        <div class="spacer"></div>
+        <span class="metric-sub">Last opened ${fmtDate(p.lastOpenedAt)}</span>
+      </div>
+      <div style="display:flex;width:100%;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted);">
+        <span>Tasks: <b>${p.tasksDone}/${p.tasksTotal}</b></span>
+        <span>R&amp;D: <b>${p.rndCount}</b></span>
+        <span>Meetings: <b>${p.meetingsCount}</b></span>
+        ${p.gitRemoteURL ? `<span class="mono">⎇ ${esc(p.defaultBranch)} · ${esc(p.gitRemoteURL)}</span>` : ''}
+      </div>
+      ${p.localPath ? `<div class="mono" style="font-size:11.5px;color:var(--muted);">${esc(p.localPath)}</div>` : ''}
+      ${p.notes ? `<div class="metric-sub">${esc(p.notes)}</div>` : ''}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        ${p.existsLocally ? `
+          <button class="btn btn-primary btn-sm" onclick="openPortfolioProject('${esc(p.localPath)}')">Open Workspace</button>
+        ` : `
+          ${p.gitRemoteURL ? `<button class="btn btn-primary btn-sm" onclick="cloneProject('${p.id}')">${p.stagedSecretsCount > 0 ? '⬇ Clone & Restore Secrets' : '⬇ Clone to This Mac'}</button>` : ''}
+          <button class="btn btn-sm" onclick="relinkProject('${p.id}')">Relink Local Folder</button>
+        `}
+        ${p.browserURL ? `<a class="btn btn-sm" href="${esc(p.browserURL)}" target="_blank">Open Repo ↗</a>` : ''}
+        <button class="btn btn-danger btn-sm" onclick="deleteItem('/api/portfolio/project?id=${p.id}')">Remove</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+async function saveCloneRoot() {
+  const path = document.getElementById('pCloneRoot').value.trim();
+  if (!path) return;
+  await api('POST', '/api/portfolio/clone-root', { path });
+  toast('Saved default clone folder');
+  await refreshAll();
+}
+
+async function syncPortfolio() {
+  const password = document.getElementById('pSyncPass').value;
+  await api('POST', '/api/portfolio/sync', { password });
+  toast('Syncing full portfolio to cloud...');
+  setTimeout(refreshAll, 3000);
+}
+
+async function pullPortfolio() {
+  const password = document.getElementById('pSyncPass').value;
+  await api('POST', '/api/portfolio/pull', { password });
+  toast('Pulling portable portfolio from cloud...');
+  setTimeout(refreshAll, 2500);
+}
+
+async function cloneAllActive() {
+  const cloneRoot = document.getElementById('pCloneRoot').value.trim();
+  await api('POST', '/api/portfolio/clone-all', { cloneRoot });
+  toast('Cloning all missing active projects...');
+  setTimeout(refreshAll, 4000);
+}
+
+async function registerProject() {
+  await api('POST', '/api/portfolio/register', {
+    name: document.getElementById('rpName').value.trim(),
+    stack: document.getElementById('rpStack').value.trim() || 'Flutter',
+    state: document.getElementById('rpState').value,
+    gitRemoteURL: document.getElementById('rpRemote').value.trim(),
+    localPath: document.getElementById('rpLocal').value.trim(),
+    notes: document.getElementById('rpNotes').value.trim()
+  });
+  ['rpName','rpRemote','rpLocal','rpNotes'].forEach(id => document.getElementById(id).value = '');
+  toast('Project registered in portfolio');
+  await refreshAll();
+}
+
+async function togglePin(id) {
+  await api('PATCH', '/api/portfolio/project', { id, togglePin: true });
+  await refreshAll();
+}
+
+async function changeProjectState(id, state) {
+  await api('PATCH', '/api/portfolio/project', { id, state });
+  await refreshAll();
+}
+
+async function openPortfolioProject(path) {
+  await api('POST', '/api/project/select', { path });
+  document.querySelector('[data-tab="tasks"]').click();
+  await refreshAll();
+}
+
+async function cloneProject(id) {
+  const cloneRoot = document.getElementById('pCloneRoot').value.trim();
+  await api('POST', '/api/portfolio/clone', { id, cloneRoot });
+  toast('Cloning project & restoring staged secrets...');
+  setTimeout(refreshAll, 3500);
+}
+
+async function relinkProject(id) {
+  const newPath = prompt('Enter existing local folder path on this Mac:');
+  if (!newPath) return;
+  await api('POST', '/api/portfolio/relink', { id, newPath: newPath.trim() });
+  toast('Relinked project & remapped all tasks/logs/R&D');
+  await refreshAll();
 }
 
 refreshAll();

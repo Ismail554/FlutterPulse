@@ -21,6 +21,10 @@ final class ProjectManagementStore: ObservableObject {
     @Published var remoteCloudBackups: [RemoteCloudObject] = []
     @Published var detectedGitHubUser: String = ""
 
+    // Portable Multi-Device Portfolio State
+    @Published var portfolioIsBusy = false
+    @Published var portfolioStatusMessage: String = ""
+
     private let storeURL: URL
 
     init() {
@@ -30,6 +34,10 @@ final class ProjectManagementStore: ObservableObject {
         self.storeURL = appSupport.appendingPathComponent("pm_store.json")
         self.cloudCredentials = CloudBackupService.loadCredentials()
         load()
+        if data.defaultCloneDirectory.isEmpty {
+            data.defaultCloneDirectory = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Projects", isDirectory: true).path
+        }
         detectGitHubAccount()
     }
 
@@ -1149,6 +1157,552 @@ final class ProjectManagementStore: ObservableObject {
                     self?.cloudStatusMessage = "Cloud restore failed: \(error.localizedDescription)"
                 }
             }
+        }
+    }
+
+    // MARK: - Portable Project Registry & Cross-Device Switcher
+
+    var resolvedDefaultCloneDirectory: String {
+        if !data.defaultCloneDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return data.defaultCloneDirectory
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Projects").path
+    }
+
+    var sortedManagedProjects: [ManagedProject] {
+        let rank: (ManagedProjectState) -> Int = { st in
+            switch st {
+            case .active: return 0
+            case .recent: return 1
+            case .onHold: return 2
+            case .archived: return 3
+            }
+        }
+        return data.managedProjects.sorted { a, b in
+            if a.isPinned != b.isPinned { return a.isPinned }
+            if rank(a.state) != rank(b.state) { return rank(a.state) < rank(b.state) }
+            return a.lastOpenedAt > b.lastOpenedAt
+        }
+    }
+
+    func setDefaultCloneDirectory(_ path: String) {
+        data.defaultCloneDirectory = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        save()
+    }
+
+    func registerOrTouchProject(path: String, state: ManagedProjectState? = nil) {
+        let cleanPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanPath.isEmpty else { return }
+        let name = URL(fileURLWithPath: cleanPath).lastPathComponent
+
+        if let idx = data.managedProjects.firstIndex(where: { $0.localPath == cleanPath }) {
+            data.managedProjects[idx].lastOpenedAt = Date()
+            if let state { data.managedProjects[idx].state = state }
+            save()
+            refreshManagedProjectGitMetadata(id: data.managedProjects[idx].id, path: cleanPath)
+            return
+        }
+
+        let detectedStack = Self.detectProjectStack(at: cleanPath)
+        let project = ManagedProject(
+            name: name,
+            localPath: cleanPath,
+            state: state ?? .active,
+            stack: detectedStack,
+            lastOpenedAt: Date()
+        )
+        data.managedProjects.insert(project, at: 0)
+        save()
+        refreshManagedProjectGitMetadata(id: project.id, path: cleanPath)
+    }
+
+    func syncDiscoveredProjects(_ discovered: [ProjectSummary]) {
+        var changed = false
+        for proj in discovered {
+            if !data.managedProjects.contains(where: { $0.localPath == proj.path }) {
+                let mp = ManagedProject(
+                    name: proj.name,
+                    localPath: proj.path,
+                    state: .recent,
+                    stack: Self.detectProjectStack(at: proj.path),
+                    lastOpenedAt: Date()
+                )
+                data.managedProjects.append(mp)
+                refreshManagedProjectGitMetadata(id: mp.id, path: proj.path)
+                changed = true
+            }
+        }
+        if changed { save() }
+    }
+
+    func addRemoteProject(
+        name: String,
+        gitRemoteURL: String,
+        localPath: String = "",
+        state: ManagedProjectState = .active,
+        stack: String = "Flutter",
+        notes: String = ""
+    ) {
+        let cleanRemote = gitRemoteURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLocal = localPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        var cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanName.isEmpty && !cleanRemote.isEmpty {
+            cleanName = URL(string: cleanRemote.replacingOccurrences(of: ".git", with: ""))?.lastPathComponent ?? "NewProject"
+        }
+        if cleanName.isEmpty && !cleanLocal.isEmpty {
+            cleanName = URL(fileURLWithPath: cleanLocal).lastPathComponent
+        }
+        guard !cleanName.isEmpty else { return }
+
+        let project = ManagedProject(
+            name: cleanName,
+            localPath: cleanLocal,
+            gitRemoteURL: cleanRemote,
+            browserURL: Self.normalizeGitBrowserURL(cleanRemote),
+            state: state,
+            stack: stack.isEmpty ? "Flutter" : stack,
+            notes: notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        data.managedProjects.insert(project, at: 0)
+        save()
+        if !cleanLocal.isEmpty && FileManager.default.fileExists(atPath: cleanLocal) {
+            refreshManagedProjectGitMetadata(id: project.id, path: cleanLocal)
+        }
+        portfolioStatusMessage = "Registered project '\(cleanName)' in your portable portfolio."
+    }
+
+    func updateProjectState(_ id: UUID, state: ManagedProjectState) {
+        guard let idx = data.managedProjects.firstIndex(where: { $0.id == id }) else { return }
+        data.managedProjects[idx].state = state
+        save()
+    }
+
+    func togglePinProject(_ id: UUID) {
+        guard let idx = data.managedProjects.firstIndex(where: { $0.id == id }) else { return }
+        data.managedProjects[idx].isPinned.toggle()
+        save()
+    }
+
+    func updateProjectMetadata(_ id: UUID, gitRemoteURL: String? = nil, stack: String? = nil, notes: String? = nil) {
+        guard let idx = data.managedProjects.firstIndex(where: { $0.id == id }) else { return }
+        if let gitRemoteURL {
+            let clean = gitRemoteURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            data.managedProjects[idx].gitRemoteURL = clean
+            data.managedProjects[idx].browserURL = Self.normalizeGitBrowserURL(clean)
+        }
+        if let stack { data.managedProjects[idx].stack = stack }
+        if let notes { data.managedProjects[idx].notes = notes }
+        save()
+    }
+
+    func deleteManagedProject(_ id: UUID) {
+        data.managedProjects.removeAll { $0.id == id }
+        save()
+    }
+
+    /// Remaps all Tasks, Daily Logs, R&D, Meetings, Links, Assets, and Secrets metadata
+    /// when a project moves to a new folder path on a new Mac.
+    func remapProjectPath(from oldPath: String, to newPath: String) {
+        let cleanNew = newPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanNew.isEmpty else { return }
+
+        if !oldPath.isEmpty && oldPath != cleanNew {
+            for i in data.tasks.indices where data.tasks[i].projectPath == oldPath {
+                data.tasks[i].projectPath = cleanNew
+            }
+            for i in data.dailyLogs.indices where data.dailyLogs[i].projectPath == oldPath {
+                data.dailyLogs[i].projectPath = cleanNew
+            }
+            for i in data.rndEntries.indices where data.rndEntries[i].projectPath == oldPath {
+                data.rndEntries[i].projectPath = cleanNew
+            }
+            for i in data.meetingNotes.indices where data.meetingNotes[i].projectPath == oldPath {
+                data.meetingNotes[i].projectPath = cleanNew
+            }
+            for i in data.resourceLinks.indices where data.resourceLinks[i].projectPath == oldPath {
+                data.resourceLinks[i].projectPath = cleanNew
+            }
+            for i in data.assetLinks.indices where data.assetLinks[i].projectPath == oldPath {
+                data.assetLinks[i].projectPath = cleanNew
+            }
+            for i in data.backupRecords.indices where data.backupRecords[i].projectPath == oldPath {
+                data.backupRecords[i].projectPath = cleanNew
+            }
+            for i in data.cloudBackupRecords.indices where data.cloudBackupRecords[i].projectPath == oldPath {
+                data.cloudBackupRecords[i].projectPath = cleanNew
+            }
+            if let oldCustom = data.customSecretPaths.removeValue(forKey: oldPath) {
+                data.customSecretPaths[cleanNew] = oldCustom
+            }
+        }
+        save()
+    }
+
+    func relinkProject(_ id: UUID, newPath: String, hydrateStagedSecrets: Bool = true) {
+        guard let idx = data.managedProjects.firstIndex(where: { $0.id == id }) else { return }
+        let oldPath = data.managedProjects[idx].localPath
+        let cleanNew = newPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanNew.isEmpty else { return }
+
+        data.managedProjects[idx].localPath = cleanNew
+        data.managedProjects[idx].lastOpenedAt = Date()
+        remapProjectPath(from: oldPath, to: cleanNew)
+
+        var hydratedCount = 0
+        if hydrateStagedSecrets {
+            hydratedCount = (try? CloudBackupService.hydrateStagedSecrets(projectID: id, into: cleanNew)) ?? 0
+        }
+
+        UserDefaults.standard.set(cleanNew, forKey: "selectedProjectPath")
+        refreshManagedProjectGitMetadata(id: id, path: cleanNew)
+        scanSecrets(for: cleanNew)
+        refreshProjectContext(for: cleanNew)
+
+        let extra = hydratedCount > 0 ? " & restored \(hydratedCount) secret file(s)" : ""
+        portfolioStatusMessage = "Relinked '\(data.managedProjects[idx].name)' to \(cleanNew)\(extra)."
+    }
+
+    func cloneAndHydrateProject(_ id: UUID, cloneRoot: String? = nil) {
+        guard let proj = data.managedProjects.first(where: { $0.id == id }) else { return }
+        let remote = proj.gitRemoteURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !remote.isEmpty else {
+            portfolioStatusMessage = "Cannot clone '\(proj.name)': no Git remote URL saved. Edit the project or use Relink Folder."
+            return
+        }
+
+        let rootPath = (cloneRoot?.isEmpty == false) ? cloneRoot! : resolvedDefaultCloneDirectory
+        let safeFolder = proj.name
+            .replacingOccurrences(of: "/", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetURL = URL(fileURLWithPath: rootPath).appendingPathComponent(safeFolder, isDirectory: true)
+
+        portfolioIsBusy = true
+        portfolioStatusMessage = "Cloning '\(proj.name)' into \(targetURL.path)..."
+
+        Task.detached(priority: .userInitiated) {
+            let result = Self.performCloneAndHydrate(project: proj, rootPath: rootPath, targetURL: targetURL)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.portfolioIsBusy = false
+                switch result {
+                case .success(let hydratedSecrets):
+                    if let idx = self.data.managedProjects.firstIndex(where: { $0.id == proj.id }) {
+                        let oldPath = self.data.managedProjects[idx].localPath
+                        self.data.managedProjects[idx].localPath = targetURL.path
+                        self.data.managedProjects[idx].lastOpenedAt = Date()
+                        self.remapProjectPath(from: oldPath, to: targetURL.path)
+                    }
+                    UserDefaults.standard.set(targetURL.path, forKey: "selectedProjectPath")
+                    self.scanSecrets(for: targetURL.path)
+                    self.refreshProjectContext(for: targetURL.path)
+                    let secMsg = hydratedSecrets > 0 ? " + hydrated \(hydratedSecrets) secret file(s)" : ""
+                    self.portfolioStatusMessage = "Ready! Cloned '\(proj.name)' to \(targetURL.path)\(secMsg)."
+                case .failure(let err):
+                    self.portfolioStatusMessage = "Clone failed for '\(proj.name)': \(err.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    func cloneAllMissingActiveProjects(cloneRoot: String? = nil) {
+        let targets = data.managedProjects.filter {
+            ($0.state == .active || $0.isPinned) && !$0.existsLocally && !$0.gitRemoteURL.trimmingCharacters(in: .whitespaces).isEmpty
+        }
+        guard !targets.isEmpty else {
+            portfolioStatusMessage = "All active projects with Git URLs are already present on this Mac!"
+            return
+        }
+
+        let rootPath = (cloneRoot?.isEmpty == false) ? cloneRoot! : resolvedDefaultCloneDirectory
+        portfolioIsBusy = true
+        portfolioStatusMessage = "Cloning \(targets.count) active project(s) into \(rootPath)..."
+
+        Task.detached(priority: .userInitiated) {
+            var cloned: [(UUID, String, String, Int)] = []
+            var failures: [String] = []
+
+            for proj in targets {
+                let safeFolder = proj.name.replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespacesAndNewlines)
+                let targetURL = URL(fileURLWithPath: rootPath).appendingPathComponent(safeFolder, isDirectory: true)
+                switch Self.performCloneAndHydrate(project: proj, rootPath: rootPath, targetURL: targetURL) {
+                case .success(let secCount):
+                    cloned.append((proj.id, proj.localPath, targetURL.path, secCount))
+                case .failure(let err):
+                    failures.append("\(proj.name): \(err.localizedDescription)")
+                }
+            }
+
+            let finalCloned = cloned
+            let finalFailures = failures
+
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.portfolioIsBusy = false
+                var totalSecrets = 0
+                for (id, oldPath, newPath, secCount) in finalCloned {
+                    if let idx = self.data.managedProjects.firstIndex(where: { $0.id == id }) {
+                        self.data.managedProjects[idx].localPath = newPath
+                        self.data.managedProjects[idx].lastOpenedAt = Date()
+                    }
+                    self.remapProjectPath(from: oldPath, to: newPath)
+                    totalSecrets += secCount
+                }
+                if let first = finalCloned.first {
+                    UserDefaults.standard.set(first.2, forKey: "selectedProjectPath")
+                    self.scanSecrets(for: first.2)
+                    self.refreshProjectContext(for: first.2)
+                }
+                if finalFailures.isEmpty {
+                    self.portfolioStatusMessage = "Bootstrapped \(finalCloned.count) active project(s) + \(totalSecrets) secret file(s) on this Mac!"
+                } else {
+                    self.portfolioStatusMessage = "Cloned \(finalCloned.count) project(s); \(finalFailures.count) failed (\(finalFailures.first ?? ""))."
+                }
+            }
+        }
+    }
+
+    /// Syncs ALL Active & Recent projects (Registry + Tasks/Logs/R&D/Meetings/Links + Multi-Project Secrets)
+    /// as a single AES-256 encrypted portable bundle to Cloudflare R2 / GitHub Private Vault / Backblaze B2.
+    func syncPortfolioToCloud(password: String?) {
+        let config = data.cloudConfig
+        let creds = cloudCredentials
+        let cleanPassword = (password?.isEmpty == false) ? password : nil
+
+        if config.provider == .githubPrivate && cleanPassword == nil {
+            portfolioStatusMessage = "Encryption password is required to sync your portfolio to GitHub Private Vault."
+            return
+        }
+
+        let deviceName = Host.current().localizedName ?? "Mac"
+        let projectsSnapshot = data.managedProjects
+        let customSecretsMap = data.customSecretPaths
+        let storeFile = storeURL
+
+        portfolioIsBusy = true
+        portfolioStatusMessage = "Scanning secrets across \(projectsSnapshot.count) project(s) & syncing portfolio to \(config.provider.shortName)..."
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                // Scan secrets for every locally available Active / Recent / Pinned project
+                var secretsByID: [UUID: [TrackedSecretFile]] = [:]
+                var secretCounts: [UUID: Int] = [:]
+                for proj in projectsSnapshot where proj.state != .archived && proj.existsLocally {
+                    let custom = customSecretsMap[proj.localPath] ?? []
+                    let (files, _) = Self.performSecretScan(projectPath: proj.localPath, customPaths: custom)
+                    secretsByID[proj.id] = files
+                    secretCounts[proj.id] = files.count
+                }
+
+                let finalSecretCounts = secretCounts
+
+                // Update metadata & persist pm_store.json before packaging it into the bundle
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    let now = Date()
+                    self.data.lastPortfolioSyncAt = now
+                    self.data.lastSyncedDeviceName = deviceName
+                    for i in self.data.managedProjects.indices {
+                        let pid = self.data.managedProjects[i].id
+                        if let cnt = finalSecretCounts[pid] {
+                            self.data.managedProjects[i].lastSyncedSecretsCount = cnt
+                            self.data.managedProjects[i].lastSyncedAt = now
+                        }
+                    }
+                    self.save()
+                }
+
+                let bundle = try CloudBackupService.createPortfolioBundle(
+                    projects: projectsSnapshot,
+                    secretsByProjectID: secretsByID,
+                    storeFileURL: storeFile,
+                    password: cleanPassword,
+                    deviceName: deviceName
+                )
+                defer { try? FileManager.default.removeItem(at: bundle.tempDir) }
+
+                let archiveData = try Data(contentsOf: bundle.archiveURL)
+                let df = DateFormatter()
+                df.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+                let stamp = df.string(from: Date())
+                let ext = bundle.encrypted ? "tar.gz.enc" : "tar.gz"
+                let prefix = config.keyPrefix.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+                let basePrefix = prefix.isEmpty ? "portfolio" : "\(prefix)/portfolio"
+                let historyKey = "\(basePrefix)/\(stamp).\(ext)"
+                let latestKey = "\(basePrefix)/latest-portfolio.\(ext)"
+
+                let targetLabel: String
+                if config.provider == .githubPrivate {
+                    try CloudBackupService.uploadToGitHubVault(
+                        repoFullName: config.githubRepo,
+                        branch: config.githubBranch,
+                        remotePath: historyKey,
+                        data: archiveData,
+                        commitMessage: "FlutterPulse portfolio sync from \(deviceName) (\(stamp))"
+                    )
+                    try CloudBackupService.uploadToGitHubVault(
+                        repoFullName: config.githubRepo,
+                        branch: config.githubBranch,
+                        remotePath: latestKey,
+                        data: archiveData,
+                        commitMessage: "Update latest portable portfolio from \(deviceName)"
+                    )
+                    targetLabel = config.githubRepo
+                } else {
+                    try await CloudBackupService.uploadToS3(config: config, creds: creds, objectKey: historyKey, data: archiveData)
+                    try await CloudBackupService.uploadToS3(config: config, creds: creds, objectKey: latestKey, data: archiveData)
+                    targetLabel = config.bucketName
+                }
+
+                let record = CloudBackupRecord(
+                    provider: config.provider,
+                    projectPath: "ALL_PROJECTS",
+                    projectName: "Full Portfolio (\(projectsSnapshot.count) projects)",
+                    remoteKey: latestKey,
+                    bucketOrRepo: targetLabel,
+                    fileCount: bundle.fileCount,
+                    totalBytes: Int64(archiveData.count),
+                    encrypted: bundle.encrypted,
+                    includesWorkspace: true
+                )
+
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.portfolioIsBusy = false
+                    self.data.cloudBackupRecords.insert(record, at: 0)
+                    self.save()
+                    let msg = "Synced \(projectsSnapshot.count) project(s) + \(bundle.fileCount - 1) secret file(s) to \(config.provider.shortName) (\(latestKey)). Ready for any new Mac!"
+                    self.portfolioStatusMessage = msg
+                    self.cloudStatusMessage = msg
+                    self.refreshCloudBackupsList()
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.portfolioIsBusy = false
+                    self?.portfolioStatusMessage = "Portfolio sync failed: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    /// Pulls the latest portable portfolio snapshot onto a new (or secondary) Mac,
+    /// restoring all Active & Recent projects, tasks, R&D, meetings, links, and staging per-project secrets.
+    func pullPortfolioFromCloud(password: String?, remoteKey: String? = nil) {
+        let config = data.cloudConfig
+        let creds = cloudCredentials
+        let storeFile = storeURL
+        let cleanPassword = (password?.isEmpty == false) ? password : nil
+
+        let prefix = config.keyPrefix.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let basePrefix = prefix.isEmpty ? "portfolio" : "\(prefix)/portfolio"
+        let keyToFetch: String
+        if let remoteKey, !remoteKey.isEmpty {
+            keyToFetch = remoteKey
+        } else {
+            keyToFetch = cleanPassword != nil ? "\(basePrefix)/latest-portfolio.tar.gz.enc" : "\(basePrefix)/latest-portfolio.tar.gz"
+        }
+
+        portfolioIsBusy = true
+        portfolioStatusMessage = "Pulling portfolio '\(keyToFetch)' from \(config.provider.shortName)..."
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                let archiveData: Data
+                if config.provider == .githubPrivate {
+                    archiveData = try CloudBackupService.downloadFromGitHubVault(
+                        repoFullName: config.githubRepo,
+                        branch: config.githubBranch,
+                        remotePath: keyToFetch
+                    )
+                } else {
+                    archiveData = try await CloudBackupService.downloadFromS3(
+                        config: config,
+                        creds: creds,
+                        objectKey: keyToFetch
+                    )
+                }
+
+                let summary = try CloudBackupService.restorePortfolioBundle(
+                    archiveData: archiveData,
+                    isEncrypted: keyToFetch.hasSuffix(".enc"),
+                    password: cleanPassword,
+                    storeFileURL: storeFile
+                )
+
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.portfolioIsBusy = false
+                    if summary.restoredWorkspace {
+                        self.load()
+                    }
+                    let count = self.data.managedProjects.count
+                    let missing = self.data.managedProjects.filter { !$0.existsLocally && $0.state != .archived }.count
+                    self.portfolioStatusMessage = "Pulled \(count) project(s) from \(config.provider.shortName) (\(summary.totalStagedSecretFiles) secret file(s) staged). \(missing) ready to clone on this Mac."
+                    self.cloudStatusMessage = self.portfolioStatusMessage
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.portfolioIsBusy = false
+                    self?.portfolioStatusMessage = "Portfolio pull failed: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    // MARK: - Portfolio Helpers
+
+    private func refreshManagedProjectGitMetadata(id: UUID, path: String) {
+        Task.detached(priority: .utility) {
+            let git = Self.inspectGitRepo(projectPath: path)
+            guard git.isGitRepo else { return }
+            await MainActor.run { [weak self] in
+                guard let self, let idx = self.data.managedProjects.firstIndex(where: { $0.id == id }) else { return }
+                var changed = false
+                if !git.remoteURL.isEmpty && self.data.managedProjects[idx].gitRemoteURL != git.remoteURL {
+                    self.data.managedProjects[idx].gitRemoteURL = git.remoteURL
+                    self.data.managedProjects[idx].browserURL = git.browserURL
+                    changed = true
+                }
+                if !git.currentBranch.isEmpty && self.data.managedProjects[idx].defaultBranch != git.currentBranch {
+                    self.data.managedProjects[idx].defaultBranch = git.currentBranch
+                    changed = true
+                }
+                if changed { self.save() }
+            }
+        }
+    }
+
+    nonisolated private static func detectProjectStack(at path: String) -> String {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: path + "/pubspec.yaml") { return "Flutter" }
+        if fm.fileExists(atPath: path + "/Package.swift") || fm.fileExists(atPath: path + "/build.sh") { return "Swift / macOS" }
+        if fm.fileExists(atPath: path + "/package.json") { return "Node / Web" }
+        if fm.fileExists(atPath: path + "/pyproject.toml") || fm.fileExists(atPath: path + "/requirements.txt") { return "Python" }
+        return "Project"
+    }
+
+    nonisolated private static func performCloneAndHydrate(project: ManagedProject, rootPath: String, targetURL: URL) -> Result<Int, Error> {
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: URL(fileURLWithPath: rootPath), withIntermediateDirectories: true)
+            if !fm.fileExists(atPath: targetURL.path) {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+                proc.arguments = ["clone", project.gitRemoteURL, targetURL.path]
+                let errPipe = Pipe()
+                proc.standardOutput = Pipe()
+                proc.standardError = errPipe
+                try proc.run()
+                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                proc.waitUntilExit()
+                guard proc.terminationStatus == 0 else {
+                    let msg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "git clone failed"
+                    return .failure(NSError(domain: "PortfolioClone", code: 1, userInfo: [NSLocalizedDescriptionKey: msg]))
+                }
+            }
+            let hydrated = (try? CloudBackupService.hydrateStagedSecrets(projectID: project.id, into: targetURL.path)) ?? 0
+            return .success(hydrated)
+        } catch {
+            return .failure(error)
         }
     }
 }

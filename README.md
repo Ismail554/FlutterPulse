@@ -24,6 +24,7 @@ A native macOS menu bar app for Flutter developers — live system monitoring, r
 - **Project runner** — run Flutter commands (analyze, test, build) from the app
 
 ### 📋 Project Manager
+- **Portable Portfolio & Cross-Device Switcher** — track all **Active**, **Recent**, **On Hold**, and **Archived** projects with pinned favorites, Git remote URLs, and 1-click **Sync All to Cloud** / **Pull on New Mac**; auto-clones missing projects into your new Mac's clone folder, automatically **remaps** all tasks/logs/R&D/meetings/links to the new local path, and auto-hydrates staged encrypted secrets (`.env`, Firebase configs, signing keys)
 - **Task tracking & Kanban board** — Pending, Upcoming, In Progress, Completed with priorities, search, filters, and List / Kanban board toggle
 - **Timeline view** — visual Gantt-style task timeline with today marker
 - **Daily log** — track work summaries, blockers, hours, and next steps
@@ -82,6 +83,7 @@ FlutterPulse/
 │   ├── ProjectManagementModels.swift   # Task, log, R&D, meeting, link, asset & cloud models
 │   ├── ProjectManagementStore.swift    # JSON persistence, Git/asset scanners & CRUD
 │   ├── ProjectManagementView.swift     # Project manager UI (Progress, Tasks/Kanban, Timeline, Logs)
+│   ├── ProjectPortfolioView.swift      # Active/Recent Project Registry & New-Device Bootstrap UI
 │   ├── ProjectLinksAndAssetsView.swift # Live Git inspector, Resource Links & Assets Hub
 │   ├── ProjectKnowledgeView.swift      # R&D Hub & Meeting Notes with Markdown export
 │   ├── CloudBackupService.swift        # Pure-Swift Cloudflare R2/S3 SigV4 & GitHub Private Vault engine

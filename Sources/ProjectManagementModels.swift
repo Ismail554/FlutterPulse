@@ -388,6 +388,56 @@ struct RemoteCloudObject: Identifiable, Hashable, Sendable {
     var bucketOrRepo: String
 }
 
+// MARK: - Portable Project Portfolio (Multi-Device Active & Recent Management)
+
+enum ManagedProjectState: String, Codable, CaseIterable, Identifiable, Sendable {
+    case active = "Active"
+    case recent = "Recent"
+    case onHold = "On Hold"
+    case archived = "Archived"
+
+    var id: String { rawValue }
+
+    var color: Color {
+        switch self {
+        case .active: return .green
+        case .recent: return .blue
+        case .onHold: return .orange
+        case .archived: return .secondary
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .active: return "bolt.circle.fill"
+        case .recent: return "clock.arrow.circlepath"
+        case .onHold: return "pause.circle.fill"
+        case .archived: return "archivebox.fill"
+        }
+    }
+}
+
+struct ManagedProject: Identifiable, Codable, Hashable, Sendable {
+    var id: UUID = UUID()
+    var name: String
+    var localPath: String
+    var gitRemoteURL: String = ""
+    var browserURL: String = ""
+    var defaultBranch: String = "main"
+    var state: ManagedProjectState = .active
+    var stack: String = "Flutter"
+    var notes: String = ""
+    var isPinned: Bool = false
+    var lastOpenedAt: Date = Date()
+    var createdAt: Date = Date()
+    var lastSyncedSecretsCount: Int = 0
+    var lastSyncedAt: Date? = nil
+
+    var existsLocally: Bool {
+        !localPath.isEmpty && FileManager.default.fileExists(atPath: localPath)
+    }
+}
+
 // MARK: - Persistent Store Data (Backwards-Compatible Decoding)
 
 struct PMStoreData: Codable, Sendable {
@@ -402,11 +452,16 @@ struct PMStoreData: Codable, Sendable {
     var meetingNotes: [MeetingNote] = []
     var cloudConfig: CloudBackupConfig = CloudBackupConfig()
     var cloudBackupRecords: [CloudBackupRecord] = []
+    var managedProjects: [ManagedProject] = []
+    var defaultCloneDirectory: String = ""
+    var lastPortfolioSyncAt: Date? = nil
+    var lastSyncedDeviceName: String = ""
 
     enum CodingKeys: String, CodingKey {
         case tasks, dailyLogs, customSecretPaths, backupDrivePath, backupRecords
         case resourceLinks, assetLinks, rndEntries, meetingNotes
         case cloudConfig, cloudBackupRecords
+        case managedProjects, defaultCloneDirectory, lastPortfolioSyncAt, lastSyncedDeviceName
     }
 
     init() {}
@@ -424,5 +479,9 @@ struct PMStoreData: Codable, Sendable {
         meetingNotes = try c.decodeIfPresent([MeetingNote].self, forKey: .meetingNotes) ?? []
         cloudConfig = try c.decodeIfPresent(CloudBackupConfig.self, forKey: .cloudConfig) ?? CloudBackupConfig()
         cloudBackupRecords = try c.decodeIfPresent([CloudBackupRecord].self, forKey: .cloudBackupRecords) ?? []
+        managedProjects = try c.decodeIfPresent([ManagedProject].self, forKey: .managedProjects) ?? []
+        defaultCloneDirectory = try c.decodeIfPresent(String.self, forKey: .defaultCloneDirectory) ?? ""
+        lastPortfolioSyncAt = try c.decodeIfPresent(Date.self, forKey: .lastPortfolioSyncAt)
+        lastSyncedDeviceName = try c.decodeIfPresent(String.self, forKey: .lastSyncedDeviceName) ?? ""
     }
 }
