@@ -4,23 +4,37 @@ import SwiftUI
 @main
 struct FlutterPulseApp: App {
     @StateObject private var monitor: SystemMonitor
-    @StateObject private var optimizer = OptimizerService()
-    @StateObject private var pmStore = ProjectManagementStore()
+    @StateObject private var optimizer: OptimizerService
+    @StateObject private var pmStore: ProjectManagementStore
+    @StateObject private var webAdmin: WebAdminServer
 
     init() {
         let mon = SystemMonitor()
+        let opt = OptimizerService()
+        let pm = ProjectManagementStore()
+        let web = WebAdminServer()
+
         mon.start()
+        web.configure(monitor: mon, optimizer: opt, pmStore: pm)
+        let enabled = UserDefaults.standard.object(forKey: "webAdminEnabled") as? Bool ?? true
+        if enabled {
+            web.start(port: 4890)
+        }
+
         _monitor = StateObject(wrappedValue: mon)
+        _optimizer = StateObject(wrappedValue: opt)
+        _pmStore = StateObject(wrappedValue: pm)
+        _webAdmin = StateObject(wrappedValue: web)
     }
 
     var body: some Scene {
         Window("FlutterPulse", id: "dashboard") {
-            DashboardView(monitor: monitor, optimizer: optimizer, pmStore: pmStore)
+            DashboardView(monitor: monitor, optimizer: optimizer, pmStore: pmStore, webAdmin: webAdmin)
         }
         .defaultSize(width: 980, height: 670)
 
         MenuBarExtra {
-            MenuBarView(monitor: monitor, optimizer: optimizer)
+            MenuBarView(monitor: monitor, optimizer: optimizer, webAdmin: webAdmin)
         } label: {
             HStack(spacing: 4) {
                 Image(nsImage: statusDotImage(color: monitor.memory.pressure.nsColor))

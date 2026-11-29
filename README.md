@@ -38,9 +38,10 @@ A native macOS menu bar app for Flutter developers — live system monitoring, r
   - **Local / External Drive / iCloud Drive** snapshots with 1-click restore
 - **Progress dashboard** — at-a-glance project health, Git branch, knowledge counts & cloud backup status
 
-### 🖥️ Menu Bar Integration
+### 🖥️ Menu Bar & Web Admin Panel
 - **Always-visible memory pressure indicator** — color-coded dot (green/yellow/red)
-- **Quick actions** — optimize RAM, manage simulators without opening the full window
+- **Built-in Web Admin Panel (`http://127.0.0.1:4890`)** — embedded pure-Swift HTTP/REST server (`Network.framework`) with zero Node/Python overhead; view & manage live RAM/CPU sparklines, processes, emulators, Flutter commands, Kanban tasks, timeline, daily logs, R&D hub, meeting notes, links/Git/assets, and Cloudflare R2 / GitHub Private Vault backups right from your browser
+- **Quick actions** — optimize RAM, manage simulators, or open Web Admin without leaving the menu bar
 - **Lightweight** — minimal resource footprint (~15 MB RAM)
 
 ## 🛠️ Requirements
@@ -84,10 +85,12 @@ FlutterPulse/
 │   ├── ProjectLinksAndAssetsView.swift # Live Git inspector, Resource Links & Assets Hub
 │   ├── ProjectKnowledgeView.swift      # R&D Hub & Meeting Notes with Markdown export
 │   ├── CloudBackupService.swift        # Pure-Swift Cloudflare R2/S3 SigV4 & GitHub Private Vault engine
-│   └── CloudBackupView.swift           # Cloud backup configuration, remote list & restore UI
+│   ├── CloudBackupView.swift           # Cloud backup configuration, remote list & restore UI
+│   └── WebAdminServer.swift            # Embedded localhost HTTP/REST Web Admin server (port 4890)
 ├── Resources/
 │   ├── Info.plist                       # Bundle configuration
-│   └── AppIcon.icns                     # Custom Flutter-themed icon
+│   ├── AppIcon.icns                     # Custom Flutter-themed icon
+│   └── WebAdmin/index.html              # Single-page Web Admin Panel dashboard
 ├── Scripts/
 │   └── generate_icon.swift              # Programmatic icon generator
 ├── build.sh                             # Build & install script

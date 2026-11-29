@@ -27,6 +27,7 @@ struct DashboardView: View {
     @ObservedObject var monitor: SystemMonitor
     @ObservedObject var optimizer: OptimizerService
     @ObservedObject var pmStore: ProjectManagementStore
+    @ObservedObject var webAdmin: WebAdminServer
 
     @State private var selectedTab: DashboardTab = .overview
     @State private var searchText = ""
@@ -37,6 +38,7 @@ struct DashboardView: View {
     @AppStorage("selectedProjectPath") private var selectedProjectPath = ""
     @AppStorage("highRamAlertsEnabled") private var highRamAlertsEnabled = true
     @AppStorage("swapAlertThresholdGB") private var swapAlertThresholdGB = 2.0
+    @AppStorage("webAdminEnabled") private var webAdminEnabled = true
 
     var body: some View {
         NavigationSplitView {
@@ -80,6 +82,12 @@ struct DashboardView: View {
 
             StatusPill(label: "Thermal: \(monitor.thermal.label)", color: monitor.thermal.color)
             StatusPill(label: "Pressure: \(monitor.memory.pressure.label)", color: monitor.memory.pressure.color)
+
+            Button {
+                webAdmin.openInBrowser()
+            } label: {
+                Label("Web Admin", systemImage: "globe")
+            }
 
             Button {
                 optimizer.smartOptimizeRAM(monitor: monitor)
@@ -611,6 +619,44 @@ struct DashboardView: View {
                                 optimizer.applyGradleMemoryCap(monitor: monitor)
                             }
                             .disabled(optimizer.isBusy)
+                        }
+                    }
+                    .padding(6)
+                }
+
+                GroupBox("Web Admin Panel (Localhost Dashboard & API)") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
+                            Circle()
+                                .fill(webAdmin.isRunning ? Color.green : Color.secondary)
+                                .frame(width: 8, height: 8)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(webAdmin.isRunning ? "Running at \(webAdmin.urlString)" : "Web Admin Server Stopped")
+                                    .font(.callout.weight(.medium))
+                                Text("Manage system metrics, emulators, tasks/Kanban, R&D, meetings, links, assets & cloud backups from your browser (bound strictly to 127.0.0.1).")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Toggle("Auto-Start", isOn: $webAdminEnabled)
+                                .toggleStyle(.switch)
+                                .labelsHidden()
+                                .onChange(of: webAdminEnabled) { _, on in
+                                    if on { webAdmin.start(port: webAdmin.port) } else { webAdmin.stop() }
+                                }
+                            Button("Copy URL") {
+                                copyToClipboard(webAdmin.urlString)
+                            }
+                            Button("Open Web Admin") {
+                                webAdminEnabled = true
+                                webAdmin.openInBrowser()
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                        if !webAdmin.lastError.isEmpty {
+                            Text("Server notice: \(webAdmin.lastError)")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
                         }
                     }
                     .padding(6)

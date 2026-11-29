@@ -1,0 +1,1351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>FlutterPulse — Web Admin Panel</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --bg-panel: #111827;
+    --bg-card: #162033;
+    --bg-input: #0f172a;
+    --border: rgba(148, 163, 184, 0.16);
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent-2: #34d399;
+    --purple: #a78bfa;
+    --orange: #fb923c;
+    --red: #f87171;
+    --pink: #f472b6;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+    background: radial-gradient(circle at top right, #162544 0%, var(--bg) 52%);
+    color: var(--text);
+    min-height: 100vh;
+    display: flex;
+    overflow-x: hidden;
+  }
+  /* Sidebar */
+  .sidebar {
+    width: 240px;
+    flex-shrink: 0;
+    background: rgba(17, 24, 39, 0.92);
+    border-right: 1px solid var(--border);
+    padding: 18px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 10px 14px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 8px;
+  }
+  .brand-logo {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background: linear-gradient(135deg, #0284c7, #38bdf8 55%, #34d399);
+    display: grid;
+    place-items: center;
+    font-weight: 800;
+    color: #0b1120;
+    font-size: 16px;
+    box-shadow: 0 4px 16px rgba(56, 189, 248, 0.3);
+  }
+  .brand h1 { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
+  .brand small { font-size: 11px; color: var(--muted); display: block; }
+  .nav-btn {
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--muted);
+    padding: 9px 12px;
+    border-radius: 9px;
+    text-align: left;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    transition: all 0.15s ease;
+  }
+  .nav-btn:hover { background: rgba(148, 163, 184, 0.08); color: var(--text); }
+  .nav-btn.active {
+    background: rgba(56, 189, 248, 0.14);
+    border-color: rgba(56, 189, 248, 0.35);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .nav-spacer { flex: 1; }
+  .sidebar-footer {
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
+    font-size: 11px;
+    color: var(--muted);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .live-dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--accent-2);
+    display: inline-block;
+    box-shadow: 0 0 8px var(--accent-2);
+    margin-right: 6px;
+  }
+
+  /* Main Area */
+  .main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: rgba(11, 17, 32, 0.86);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 22px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .topbar-title { font-size: 15px; font-weight: 650; }
+  .topbar-sub { font-size: 12px; color: var(--muted); }
+  .spacer { flex: 1; }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid var(--border);
+    background: rgba(148, 163, 184, 0.1);
+  }
+  .pill.green { color: var(--accent-2); border-color: rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.12); }
+  .pill.orange { color: var(--orange); border-color: rgba(251, 146, 60, 0.35); background: rgba(251, 146, 60, 0.12); }
+  .pill.red { color: var(--red); border-color: rgba(248, 113, 113, 0.35); background: rgba(248, 113, 113, 0.12); }
+  .pill.blue { color: var(--accent); border-color: rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.12); }
+  .pill.purple { color: var(--purple); border-color: rgba(167, 139, 250, 0.35); background: rgba(167, 139, 250, 0.12); }
+
+  .content { padding: 20px 22px 40px; max-width: 1400px; width: 100%; }
+  .section { display: none; flex-direction: column; gap: 16px; }
+  .section.active { display: flex; }
+
+  /* Cards & Grid */
+  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }
+  .card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+  }
+  .card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .card-title { font-size: 13px; font-weight: 650; color: var(--text); text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.9; }
+  .metric-val { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; margin: 4px 0; }
+  .metric-sub { font-size: 12px; color: var(--muted); }
+
+  /* Buttons & Inputs */
+  .btn {
+    background: rgba(148, 163, 184, 0.12);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 13px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: all 0.15s;
+  }
+  .btn:hover { background: rgba(148, 163, 184, 0.22); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary { background: linear-gradient(135deg, #0284c7, #38bdf8); color: #08101e; border-color: transparent; }
+  .btn-primary:hover { filter: brightness(1.08); }
+  .btn-success { background: rgba(52, 211, 153, 0.18); color: var(--accent-2); border-color: rgba(52, 211, 153, 0.35); }
+  .btn-danger { background: rgba(248, 113, 113, 0.14); color: var(--red); border-color: rgba(248, 113, 113, 0.32); }
+  .btn-sm { padding: 4px 9px; font-size: 11.5px; }
+
+  input, select, textarea {
+    background: var(--bg-input);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 13px;
+    font-family: inherit;
+    outline: none;
+  }
+  input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+  textarea { resize: vertical; min-height: 62px; }
+  .form-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+  .form-row > * { flex: 1; min-width: 140px; }
+  .form-row .fit { flex: 0 0 auto; min-width: auto; }
+
+  /* Progress & Bars */
+  .bar-track { height: 9px; background: rgba(148, 163, 184, 0.14); border-radius: 999px; overflow: hidden; margin-top: 8px; }
+  .bar-fill { height: 100%; border-radius: 999px; transition: width 0.35s ease; }
+
+  /* Tables */
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { text-align: left; color: var(--muted); font-weight: 600; padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 11.5px; text-transform: uppercase; }
+  td { padding: 8px 10px; border-bottom: 1px solid rgba(148, 163, 184, 0.08); }
+  tr:hover td { background: rgba(148, 163, 184, 0.04); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+  /* Kanban */
+  .kanban { display: grid; grid-template-columns: repeat(4, minmax(220px, 1fr)); gap: 12px; overflow-x: auto; }
+  .kanban-col { background: rgba(15, 23, 42, 0.7); border: 1px solid var(--border); border-radius: 10px; padding: 10px; min-height: 220px; }
+  .kanban-head { display: flex; justify-content: space-between; align-items: center; padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px solid var(--border); font-size: 12.5px; font-weight: 700; }
+  .task-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 8px; }
+  .task-card h4 { font-size: 13px; margin-bottom: 4px; }
+  .task-meta { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 11px; color: var(--muted); margin-top: 6px; }
+
+  /* Timeline */
+  .tl-row { display: grid; grid-template-columns: 200px 1fr; gap: 12px; align-items: center; margin-bottom: 9px; }
+  .tl-track { position: relative; height: 22px; background: rgba(148, 163, 184, 0.12); border-radius: 5px; overflow: hidden; }
+  .tl-bar { position: absolute; top: 2px; height: 18px; border-radius: 4px; font-size: 10.5px; font-weight: 600; color: #0b1120; padding: 0 6px; line-height: 18px; white-space: nowrap; overflow: hidden; }
+  .tl-today { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--red); z-index: 2; }
+
+  /* Items */
+  .item-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    border-radius: 9px;
+    background: rgba(15, 23, 42, 0.55);
+    border: 1px solid rgba(148, 163, 184, 0.1);
+    margin-bottom: 8px;
+  }
+  .terminal {
+    background: #050811;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    color: #cbd5e1;
+    max-height: 280px;
+    overflow: auto;
+    white-space: pre-wrap;
+  }
+  .toast {
+    position: fixed;
+    bottom: 20px;
+    right: 22px;
+    background: #1e293b;
+    border: 1px solid var(--accent);
+    color: var(--text);
+    padding: 10px 16px;
+    border-radius: 10px;
+    font-size: 13px;
+    box-shadow: 0 12px 32px rgba(0,0,0,0.45);
+    opacity: 0;
+    transform: translateY(10px);
+    transition: all 0.2s ease;
+    pointer-events: none;
+    z-index: 99;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  @media (max-width: 900px) {
+    body { flex-direction: column; }
+    .sidebar { width: 100%; height: auto; position: static; flex-direction: row; overflow-x: auto; padding: 10px; }
+    .brand, .sidebar-footer, .nav-spacer { display: none; }
+    .kanban { grid-template-columns: repeat(2, minmax(220px, 1fr)); }
+  }
+</style>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-logo">FP</div>
+      <div>
+        <h1>FlutterPulse</h1>
+        <small>Web Admin Panel</small>
+      </div>
+    </div>
+    <button class="nav-btn active" data-tab="overview">📊 Live Overview</button>
+    <button class="nav-btn" data-tab="emulators">📱 Emulators &amp; Runner</button>
+    <button class="nav-btn" data-tab="tasks">✅ Tasks &amp; Kanban</button>
+    <button class="nav-btn" data-tab="timeline">📅 Timeline &amp; Logs</button>
+    <button class="nav-btn" data-tab="rnd">🧪 R&amp;D Hub</button>
+    <button class="nav-btn" data-tab="meetings">🤝 Meeting Notes</button>
+    <button class="nav-btn" data-tab="links">🔗 Links, Git &amp; Assets</button>
+    <button class="nav-btn" data-tab="cloud">☁️ Secrets &amp; Cloud</button>
+    <div class="nav-spacer"></div>
+    <div class="sidebar-footer">
+      <div><span class="live-dot"></span><span id="connStatus">Connected · localhost</span></div>
+      <div id="flutterVer" class="mono" style="font-size:10.5px;">Flutter —</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <div class="topbar-title" id="pageTitle">Live System Overview</div>
+        <div class="topbar-sub" id="activeProjHeader">Loading workspace...</div>
+      </div>
+      <div class="spacer"></div>
+      <select id="projectSelector" style="max-width:240px;"></select>
+      <span class="pill" id="pillThermal">Thermal: —</span>
+      <span class="pill" id="pillPressure">RAM: —</span>
+      <button class="btn btn-primary" onclick="triggerOptimize('smart')">⚡ Smart Optimize RAM</button>
+    </header>
+
+    <div class="content">
+      <!-- 1. OVERVIEW -->
+      <section class="section active" id="tab-overview">
+        <div class="grid-4">
+          <div class="card">
+            <div class="card-title">Memory Usage</div>
+            <div class="metric-val" id="mRamVal">—</div>
+            <div class="metric-sub" id="mRamSub">—</div>
+            <div class="bar-track"><div class="bar-fill" id="mRamBar" style="width:0%;background:var(--accent)"></div></div>
+          </div>
+          <div class="card">
+            <div class="card-title">CPU &amp; Thermal</div>
+            <div class="metric-val" id="mCpuVal">—</div>
+            <div class="metric-sub" id="mCpuSub">—</div>
+            <div class="bar-track"><div class="bar-fill" id="mCpuBar" style="width:0%;background:var(--accent-2)"></div></div>
+          </div>
+          <div class="card">
+            <div class="card-title">Simulators &amp; Gradle</div>
+            <div class="metric-val" id="mSimVal">—</div>
+            <div class="metric-sub" id="mSimSub">—</div>
+          </div>
+          <div class="card">
+            <div class="card-title">Disk &amp; Project Progress</div>
+            <div class="metric-val" id="mDiskVal">—</div>
+            <div class="metric-sub" id="mProjSub">—</div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">Live RAM &amp; CPU History</div>
+              <span class="metric-sub" id="lastUpdated">—</span>
+            </div>
+            <svg id="sparkSvg" viewBox="0 0 500 110" style="width:100%;height:110px;display:block;"></svg>
+            <div style="display:flex;gap:14px;font-size:11.5px;color:var(--muted);margin-top:6px;">
+              <span><b style="color:var(--accent)">●</b> RAM %</span>
+              <span><b style="color:var(--accent-2)">●</b> CPU %</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">One-Click Optimization Actions</div>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;">
+              <button class="btn btn-primary" onclick="triggerOptimize('smart')">⚡ Smart RAM Optimize</button>
+              <button class="btn" onclick="triggerOptimize('simulators')">📱 Shutdown iOS Sims</button>
+              <button class="btn" onclick="triggerOptimize('android_gradle')">🤖 Stop Android &amp; Gradle</button>
+              <button class="btn" onclick="triggerOptimize('dart')">🔄 Restart Dart Analyzer</button>
+              <button class="btn" onclick="triggerOptimize('xcode')">✕ Quit Xcode GUI</button>
+              <button class="btn" onclick="triggerOptimize('gradle_cap')">⚙️ Apply 2 GB Gradle Cap</button>
+              <button class="btn" onclick="triggerOptimize('derived_data')">🧹 Clear DerivedData</button>
+              <button class="btn" onclick="triggerOptimize('gradle_cache')">🧹 Clear Gradle Cache</button>
+              <button class="btn" onclick="triggerOptimize('flutter_doctor')">🩺 Flutter Doctor</button>
+            </div>
+            <div id="optLogs" style="margin-top:12px;"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Top Processes by RAM</div>
+            <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="devOnlyToggle" onchange="renderProcesses()" /> Flutter / Dev Processes Only
+            </label>
+          </div>
+          <div style="overflow-x:auto;">
+            <table>
+              <thead><tr><th>PID</th><th>Process</th><th>RAM</th><th>CPU</th><th>Tag</th></tr></thead>
+              <tbody id="procTable"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. EMULATORS & RUNNER -->
+      <section class="section" id="tab-emulators">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Available iOS Simulators &amp; Android AVDs</div>
+            <button class="btn btn-danger btn-sm" onclick="triggerOptimize('all_emulators')">Shutdown All Emulators</button>
+          </div>
+          <div id="devicesList"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Flutter Project Command Runner</div>
+            <span class="metric-sub mono" id="runnerPath">—</span>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+            <button class="btn btn-primary" onclick="runProjectCmd('flutter pub get')">flutter pub get</button>
+            <button class="btn" onclick="runProjectCmd('flutter analyze')">flutter analyze</button>
+            <button class="btn" onclick="runProjectCmd('flutter test')">flutter test</button>
+            <button class="btn" onclick="runProjectCmd('flutter clean')">flutter clean</button>
+            <button class="btn" onclick="runProjectCmd('pod install')">pod install</button>
+          </div>
+          <div class="terminal" id="cmdTerminal">Select a command above to run it in the active project...</div>
+        </div>
+      </section>
+
+      <!-- 3. TASKS & KANBAN -->
+      <section class="section" id="tab-tasks">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Add Project Task</div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <input id="customProjPath" placeholder="Or open custom project folder path..." style="width:260px;" />
+              <button class="btn btn-sm" onclick="selectCustomProject()">Switch Path</button>
+            </div>
+          </div>
+          <div class="form-row">
+            <input id="tTitle" placeholder="Task title (e.g., Integrate Stripe Checkout)" />
+            <input id="tCat" placeholder="Category" value="Feature" style="max-width:140px;" />
+            <select id="tStatus" style="max-width:150px;">
+              <option>Pending</option><option>Upcoming</option><option>In Progress</option><option>Completed</option>
+            </select>
+            <select id="tPriority" style="max-width:130px;">
+              <option>Low</option><option selected>Medium</option><option>High</option><option>Critical</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <input id="tStart" type="date" style="max-width:165px;" />
+            <input id="tDue" type="date" style="max-width:165px;" />
+            <input id="tNotes" placeholder="Notes (optional)" />
+            <button class="btn btn-primary fit" onclick="addTask()">+ Add Task</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title" id="taskSummaryTitle">Kanban Board</div>
+            <span class="metric-sub" id="taskProgressLabel">0% complete</span>
+          </div>
+          <div class="kanban" id="kanbanBoard"></div>
+        </div>
+      </section>
+
+      <!-- 4. TIMELINE & DAILY LOG -->
+      <section class="section" id="tab-timeline">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Project Schedule Timeline</div>
+            <span class="metric-sub" id="tlRange">—</span>
+          </div>
+          <div id="timelineContainer"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><div class="card-title">Add Daily Engineering Log</div></div>
+          <div class="form-row">
+            <input id="lDate" type="date" style="max-width:160px;" />
+            <input id="lTag" placeholder="Tag (UI, Auth, Fix)" value="Development" style="max-width:150px;" />
+            <input id="lHours" type="number" step="0.5" min="0.5" max="16" value="2" style="max-width:100px;" />
+            <input id="lSummary" placeholder="What did you complete today?" />
+          </div>
+          <div class="form-row">
+            <input id="lBlockers" placeholder="Blockers (optional)" />
+            <input id="lNext" placeholder="Next steps (optional)" />
+            <button class="btn btn-primary fit" onclick="addLog()">Save Log</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><div class="card-title">Daily Log History</div></div>
+          <div id="logsContainer"></div>
+        </div>
+      </section>
+
+      <!-- 5. R&D HUB -->
+      <section class="section" id="tab-rnd">
+        <div class="card">
+          <div class="card-header"><div class="card-title">New R&amp;D Investigation</div></div>
+          <div class="form-row">
+            <input id="rTitle" placeholder="Title (e.g., Drift vs Isar for offline sync)" />
+            <input id="rTopic" placeholder="Topic" value="Architecture" style="max-width:160px;" />
+            <select id="rStatus" style="max-width:150px;">
+              <option>Exploring</option><option>Prototyping</option><option>Decided</option><option>Archived</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <textarea id="rHyp" placeholder="Hypothesis / Problem statement..."></textarea>
+            <textarea id="rFind" placeholder="Findings & Benchmarks..."></textarea>
+          </div>
+          <div class="form-row">
+            <input id="rDec" placeholder="Final Decision / Recommendation" />
+            <input id="rRefs" placeholder="Reference URLs (comma separated)" />
+            <button class="btn btn-primary fit" onclick="addRnD()">Save R&amp;D</button>
+          </div>
+        </div>
+        <div id="rndContainer"></div>
+      </section>
+
+      <!-- 6. MEETINGS -->
+      <section class="section" id="tab-meetings">
+        <div class="card">
+          <div class="card-header"><div class="card-title">Record Meeting Notes</div></div>
+          <div class="form-row">
+            <input id="mTitle" placeholder="Meeting title (e.g., Sprint Planning / Client Demo)" />
+            <select id="mType" style="max-width:170px;">
+              <option>Standup</option><option>Sprint Planning</option><option>Client Review</option><option>Architecture</option><option>Retrospective</option>
+            </select>
+            <input id="mDate" type="date" style="max-width:160px;" />
+            <input id="mAtt" placeholder="Attendees" />
+          </div>
+          <div class="form-row">
+            <textarea id="mNotes" placeholder="Discussion notes..."></textarea>
+            <textarea id="mActions" placeholder="Action items (one per line, optional: Task Title | Owner)"></textarea>
+          </div>
+          <div class="form-row">
+            <input id="mDecisions" placeholder="Key Decisions" />
+            <button class="btn btn-primary fit" onclick="addMeeting()">Save Meeting</button>
+          </div>
+        </div>
+        <div id="meetingsContainer"></div>
+      </section>
+
+      <!-- 7. LINKS, GIT & ASSETS -->
+      <section class="section" id="tab-links">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Live Git Repository Context</div>
+            <button class="btn btn-sm" onclick="gitFetch()">↓ git fetch</button>
+          </div>
+          <div id="gitPanel"></div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header"><div class="card-title">Resource Links</div></div>
+            <div class="form-row">
+              <input id="lkTitle" placeholder="Link title (Firebase, API Docs)" />
+              <select id="lkCat" style="max-width:160px;">
+                <option>Git Repo</option><option>Documentation</option><option>Backend / Firebase</option>
+                <option>CI/CD &amp; Store</option><option>API / Postman</option><option selected>Reference</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <input id="lkUrl" placeholder="https://... or /local/path" />
+              <input id="lkNotes" placeholder="Notes (optional)" />
+              <button class="btn btn-primary fit" onclick="addLink()">+ Add</button>
+            </div>
+            <div id="linksList"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><div class="card-title">Assets Hub (Local &amp; Figma / Drive)</div></div>
+            <div id="localAssetsList" style="margin-bottom:12px;"></div>
+            <div class="form-row">
+              <input id="asTitle" placeholder="Asset title (Main Figma, Brand Drive)" />
+              <select id="asKind" style="max-width:150px;">
+                <option>Figma</option><option>Drive / Cloud</option><option>Icons / Lottie</option><option>Local Folder</option><option>Other</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <input id="asLoc" placeholder="https://figma.com/... or /path" />
+              <button class="btn btn-primary fit" onclick="addAsset()">+ Add Asset</button>
+            </div>
+            <div id="assetsList"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 8. SECRETS & CLOUD BACKUP -->
+      <section class="section" id="tab-cloud">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Free Cloud Hosting &amp; Encrypted Backup</div>
+            <span class="pill blue" id="cloudProviderBadge">Cloudflare R2</span>
+          </div>
+          <div class="form-row">
+            <select id="cProvider" onchange="syncCloudFieldsVisibility()">
+              <option>Cloudflare R2 (10 GB Free)</option>
+              <option>GitHub Private Vault (Free)</option>
+              <option>Backblaze B2 (10 GB Free)</option>
+              <option>Custom S3-Compatible</option>
+            </select>
+            <input id="cPrefix" placeholder="Prefix (flutterpulse)" style="max-width:160px;" />
+            <label class="fit" style="font-size:12.5px;"><input type="checkbox" id="cIncWS" checked /> PM Workspace</label>
+            <label class="fit" style="font-size:12.5px;"><input type="checkbox" id="cIncSec" checked /> Project Secrets</label>
+          </div>
+          <div id="s3Fields">
+            <div class="form-row">
+              <input id="cAccountId" placeholder="Cloudflare Account ID" />
+              <input id="cEndpoint" placeholder="Custom S3 Endpoint (for B2/S3)" />
+              <input id="cBucket" placeholder="Bucket Name (flutterpulse-backups)" />
+              <input id="cRegion" placeholder="Region (auto)" style="max-width:120px;" />
+            </div>
+            <div class="form-row">
+              <input id="cAccessKey" placeholder="Access Key ID (leave blank to keep saved)" />
+              <input id="cSecretKey" type="password" placeholder="Secret Access Key (stored chmod 600 locally)" />
+            </div>
+          </div>
+          <div id="ghFields" style="display:none;">
+            <div class="form-row">
+              <input id="cGhRepo" placeholder="Private Repo (e.g., Ismail554/flutterpulse-backup-vault)" />
+              <input id="cGhBranch" placeholder="Branch" value="main" style="max-width:110px;" />
+              <button class="btn fit" onclick="ensureGhVault()">Create / Verify Private Vault</button>
+            </div>
+          </div>
+          <div class="form-row" style="margin-top:8px;">
+            <input id="cPassword" type="password" placeholder="AES-256 Backup Encryption Password (required for GitHub Vault)" />
+            <button class="btn fit" onclick="saveCloudConfig()">Save Settings</button>
+            <button class="btn fit" onclick="testCloud()">Test &amp; List Remote</button>
+            <button class="btn btn-primary fit" onclick="triggerCloudBackup()">☁️ Backup Now</button>
+          </div>
+          <div id="cloudStatus" class="metric-sub" style="margin-top:6px;">—</div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">Remote Cloud Snapshots</div>
+              <button class="btn btn-sm" onclick="testCloud()">Refresh</button>
+            </div>
+            <div id="remoteBackupsList"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">Detected Project Secret Files</div>
+              <div style="display:flex;gap:6px;">
+                <button class="btn btn-sm" onclick="rescanSecrets()">Rescan</button>
+                <button class="btn btn-success btn-sm" id="btnProtectGi" style="display:none;" onclick="protectGitIgnore()">Protect .gitignore</button>
+              </div>
+            </div>
+            <div id="secretsList"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+let overviewData = null;
+let pmData = null;
+let cloudFormInitialized = false;
+let activeTab = 'overview';
+
+const tabTitles = {
+  overview: 'Live System Overview',
+  emulators: 'Emulators & Flutter Command Runner',
+  tasks: 'Project Tasks & Kanban Board',
+  timeline: 'Timeline & Daily Engineering Logs',
+  rnd: 'R&D Research & Architecture Hub',
+  meetings: 'Meeting Notes & Action Items',
+  links: 'Git Context, Resource Links & Assets',
+  cloud: 'Secrets Protection & Free Cloud Backup'
+};
+
+document.querySelectorAll('.nav-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
+    btn.classList.add('active');
+    activeTab = btn.dataset.tab;
+    document.getElementById('tab-' + activeTab).classList.add('active');
+    document.getElementById('pageTitle').textContent = tabTitles[activeTab];
+  });
+});
+
+document.getElementById('projectSelector').addEventListener('change', async (e) => {
+  if (!e.target.value) return;
+  await api('POST', '/api/project/select', { path: e.target.value });
+  toast('Switched project to ' + e.target.selectedOptions[0].textContent);
+  await refreshAll();
+});
+
+// Initialize default dates
+const todayStr = new Date().toISOString().slice(0, 10);
+const plus3Str = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+['tStart', 'lDate', 'mDate'].forEach(id => { const el = document.getElementById(id); if (el) el.value = todayStr; });
+if (document.getElementById('tDue')) document.getElementById('tDue').value = plus3Str;
+
+async function api(method, url, body) {
+  const opts = { method, headers: {} };
+  if (body !== undefined) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(url, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  return data;
+}
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+
+function fmtBytes(b) {
+  if (!b || b < 1024) return (b || 0) + ' B';
+  if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';
+  return (b / 1048576).toFixed(2) + ' MB';
+}
+
+function fmtDate(iso) {
+  if (!iso) return '';
+  return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+async function refreshAll() {
+  try {
+    const [ov, pm] = await Promise.all([api('GET', '/api/overview'), api('GET', '/api/pm')]);
+    overviewData = ov;
+    pmData = pm;
+    document.getElementById('connStatus').textContent = 'Connected · Live';
+    renderOverview();
+    renderEmulators();
+    renderPM();
+  } catch (err) {
+    document.getElementById('connStatus').textContent = 'Disconnected';
+  }
+}
+
+function renderOverview() {
+  const ov = overviewData;
+  if (!ov) return;
+  const m = ov.memory, c = ov.cpu, d = ov.disk, f = ov.flutter;
+  const ramPct = Math.round((m.usedFraction || 0) * 100);
+  document.getElementById('mRamVal').textContent = `${m.usedGB.toFixed(2)} / ${m.totalGB.toFixed(0)} GB`;
+  document.getElementById('mRamSub').textContent = `Swap: ${m.swapUsedGB.toFixed(2)} GB · Free: ${m.freeGB.toFixed(2)} GB · Compressed: ${m.compressedGB.toFixed(2)} GB`;
+  const ramBar = document.getElementById('mRamBar');
+  ramBar.style.width = ramPct + '%';
+  ramBar.style.background = m.pressure === 'Critical' ? 'var(--red)' : (m.pressure === 'Tight' ? 'var(--orange)' : 'var(--accent)');
+
+  document.getElementById('mCpuVal').textContent = `${c.totalPercent.toFixed(1)}%`;
+  document.getElementById('mCpuSub').textContent = `User ${c.userPercent.toFixed(0)}% · Sys ${c.systemPercent.toFixed(0)}% · ${ov.thermal}`;
+  document.getElementById('mCpuBar').style.width = Math.min(100, c.totalPercent) + '%';
+
+  document.getElementById('mSimVal').textContent = `${f.bootedSimulators} iOS · ${f.bootedAndroidEmulators} And`;
+  document.getElementById('mSimSub').textContent = `Gradle Daemons: ${f.gradleDaemonCount} (${Math.round(f.gradleDaemonMB)} MB)`;
+
+  document.getElementById('mDiskVal').textContent = `${d.freeGB.toFixed(1)} GB free`;
+  document.getElementById('flutterVer').textContent = f.flutterVersion || 'Flutter';
+  document.getElementById('lastUpdated').textContent = 'Updated ' + new Date(ov.updatedAt).toLocaleTimeString();
+
+  const pPill = document.getElementById('pillPressure');
+  pPill.textContent = `RAM: ${ramPct}% (${m.pressure})`;
+  pPill.className = 'pill ' + (m.pressure === 'Critical' ? 'red' : (m.pressure === 'Tight' ? 'orange' : 'green'));
+
+  const tPill = document.getElementById('pillThermal');
+  tPill.textContent = `Thermal: ${ov.thermal}`;
+  tPill.className = 'pill ' + (ov.thermal.includes('Cool') ? 'green' : (ov.thermal.includes('Warm') ? 'blue' : 'orange'));
+
+  renderSparklines(ov.ramHistory || [], ov.cpuHistory || []);
+  renderProcesses();
+
+  const logsEl = document.getElementById('optLogs');
+  logsEl.innerHTML = (ov.optimizerLogs || []).slice(0, 3).map(l =>
+    `<div class="item-row" style="padding:7px 10px;margin-bottom:6px;">
+      <div><b style="font-size:12px;">${esc(l.title)}</b><div class="metric-sub">${esc(l.detail)}</div></div>
+      <span class="pill ${l.succeeded ? 'green' : 'red'}">${l.succeeded ? 'OK' : 'Err'}</span>
+    </div>`
+  ).join('');
+}
+
+function renderSparklines(ramHist, cpuHist) {
+  const svg = document.getElementById('sparkSvg');
+  const w = 500, h = 100;
+  const toPath = (arr) => {
+    if (!arr.length) return '';
+    return arr.map((v, i) => {
+      const x = arr.length === 1 ? w : (i / (arr.length - 1)) * w;
+      const y = h - (Math.max(0, Math.min(100, v)) / 100) * (h - 10) - 5;
+      return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+    }).join(' ');
+  };
+  svg.innerHTML = `
+    <line x1="0" y1="25" x2="${w}" y2="25" stroke="rgba(148,163,184,0.12)" stroke-dasharray="4 4"/>
+    <line x1="0" y1="55" x2="${w}" y2="55" stroke="rgba(148,163,184,0.12)" stroke-dasharray="4 4"/>
+    <line x1="0" y1="85" x2="${w}" y2="85" stroke="rgba(148,163,184,0.12)" stroke-dasharray="4 4"/>
+    <path d="${toPath(ramHist)}" fill="none" stroke="#38bdf8" stroke-width="2.4" stroke-linecap="round"/>
+    <path d="${toPath(cpuHist)}" fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round" opacity="0.85"/>
+  `;
+}
+
+function renderProcesses() {
+  if (!overviewData) return;
+  const devOnly = document.getElementById('devOnlyToggle').checked;
+  const list = (overviewData.processes || []).filter(p => !devOnly || p.isFlutterRelated);
+  document.getElementById('procTable').innerHTML = list.slice(0, 20).map(p => `
+    <tr>
+      <td class="mono" style="color:var(--muted)">${p.pid}</td>
+      <td>${esc(p.name)}</td>
+      <td class="mono">${p.rssMB.toFixed(1)} MB</td>
+      <td class="mono">${p.cpuPercent.toFixed(1)}%</td>
+      <td>
+        ${p.isZombieCandidate ? '<span class="pill orange">Heavy/Zombie</span>' : (p.isFlutterRelated ? '<span class="pill blue">Dev</span>' : '<span style="color:var(--muted)">System</span>')}
+      </td>
+    </tr>
+  `).join('');
+}
+
+function renderEmulators() {
+  if (!overviewData) return;
+  const devs = overviewData.flutter.availableDevices || [];
+  const el = document.getElementById('devicesList');
+  if (!devs.length) {
+    el.innerHTML = `<div class="metric-sub">No iOS Simulators or Android AVDs detected (install Xcode.app or Android Studio AVDs to boot devices).</div>`;
+  } else {
+    el.innerHTML = devs.map(d => `
+      <div class="item-row">
+        <div>
+          <b>${esc(d.name)}</b> <span class="pill ${d.isBooted ? 'green' : ''}">${d.isBooted ? 'Booted' : 'Shutdown'}</span>
+          <div class="metric-sub">${esc(d.platform)} · ${esc(d.runtime)}</div>
+        </div>
+        ${d.isBooted ? '' : `<button class="btn btn-primary btn-sm" onclick="launchEmulator('${esc(d.id)}')">▶ Boot</button>`}
+      </div>
+    `).join('');
+  }
+}
+
+function renderPM() {
+  const pm = pmData;
+  if (!pm) return;
+
+  // Header & Project Selector
+  const sel = document.getElementById('projectSelector');
+  const existingVal = pm.activeProjectPath || '';
+  const opts = (pm.projects || []).map(p => `<option value="${esc(p.path)}" ${p.path === existingVal ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+  if (sel.dataset.lastOpts !== opts) {
+    sel.innerHTML = opts || '<option value="">No project selected</option>';
+    sel.dataset.lastOpts = opts;
+  }
+  const gitBadge = pm.git && pm.git.isGitRepo ? ` · ⎇ ${pm.git.currentBranch}${pm.git.dirtyCount ? ` (${pm.git.dirtyCount} dirty)` : ''}` : '';
+  document.getElementById('activeProjHeader').textContent = (pm.activeProjectName || 'No Project') + gitBadge;
+  document.getElementById('runnerPath').textContent = pm.activeProjectPath || '—';
+
+  const tasks = pm.tasks || [];
+  const done = tasks.filter(t => t.status === 'Completed').length;
+  const pct = tasks.length ? Math.round((done / tasks.length) * 100) : 0;
+  document.getElementById('mProjSub').textContent = `Tasks: ${done}/${tasks.length} (${pct}%) · R&D: ${(pm.rndEntries||[]).length} · Meetings: ${(pm.meetingNotes||[]).length}`;
+  document.getElementById('taskProgressLabel').textContent = `${done}/${tasks.length} completed (${pct}%)`;
+
+  // Kanban
+  const cols = [
+    { key: 'Pending', color: 'var(--orange)' },
+    { key: 'Upcoming', color: 'var(--accent)' },
+    { key: 'In Progress', color: 'var(--purple)' },
+    { key: 'Completed', color: 'var(--accent-2)' }
+  ];
+  document.getElementById('kanbanBoard').innerHTML = cols.map(col => {
+    const items = tasks.filter(t => t.status === col.key);
+    return `
+      <div class="kanban-col">
+        <div class="kanban-head" style="color:${col.color}">
+          <span>${col.key}</span>
+          <span>${items.length}</span>
+        </div>
+        ${items.length ? items.map(t => `
+          <div class="task-card">
+            <h4 style="${t.status === 'Completed' ? 'text-decoration:line-through;opacity:0.65;' : ''}">${esc(t.title)}</h4>
+            ${t.notes ? `<div class="metric-sub" style="margin-bottom:4px;">${esc(t.notes)}</div>` : ''}
+            <div class="task-meta">
+              <span class="pill">${esc(t.category)}</span>
+              <span style="color:${t.priority==='Critical'?'var(--red)':t.priority==='High'?'var(--orange)':'var(--muted)'}">${esc(t.priority)}</span>
+              <span style="color:${t.isOverdue?'var(--red)':'var(--muted)'}">Due ${fmtDate(t.dueDate)}</span>
+            </div>
+            <div style="display:flex;gap:5px;margin-top:8px;flex-wrap:wrap;">
+              <select class="btn btn-sm" style="padding:3px 6px;" onchange="updateTaskStatus('${t.id}', this.value)">
+                ${cols.map(c => `<option ${c.key===t.status?'selected':''}>${c.key}</option>`).join('')}
+              </select>
+              <button class="btn btn-danger btn-sm" onclick="deleteItem('/api/pm/tasks?id=${t.id}')">✕</button>
+            </div>
+          </div>
+        `).join('') : '<div class="metric-sub" style="padding:10px 4px;">Empty</div>'}
+      </div>
+    `;
+  }).join('');
+
+  // Timeline
+  renderTimeline(tasks);
+
+  // Daily Logs
+  const logs = pm.dailyLogs || [];
+  document.getElementById('logsContainer').innerHTML = logs.length ? logs.map(l => `
+    <div class="item-row">
+      <div style="flex:1;">
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:4px;">
+          <b>${fmtDate(l.date)}</b>
+          <span class="pill blue">${esc(l.tag)}</span>
+          <span class="metric-sub">${l.hoursWorked} hrs</span>
+        </div>
+        <div>${esc(l.summary)}</div>
+        ${l.blockers ? `<div class="metric-sub" style="color:var(--orange);margin-top:3px;">Blockers: ${esc(l.blockers)}</div>` : ''}
+        ${l.nextSteps ? `<div class="metric-sub" style="margin-top:2px;">Next: ${esc(l.nextSteps)}</div>` : ''}
+      </div>
+      <button class="btn btn-danger btn-sm" onclick="deleteItem('/api/pm/logs?id=${l.id}')">Delete</button>
+    </div>
+  `).join('') : '<div class="metric-sub">No daily logs yet.</div>';
+
+  // R&D Hub
+  const rnds = pm.rndEntries || [];
+  document.getElementById('rndContainer').innerHTML = rnds.length ? rnds.map(r => `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <b style="font-size:15px;">${esc(r.title)}</b>
+          <span class="pill" style="margin-left:8px;">${esc(r.topic)}</span>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <select class="btn btn-sm" onchange="updateRnDStatus('${r.id}', this.value)">
+            ${['Exploring','Prototyping','Decided','Archived'].map(s => `<option ${s===r.status?'selected':''}>${s}</option>`).join('')}
+          </select>
+          <button class="btn btn-success btn-sm" onclick="convertRnD('${r.id}')">→ Convert to Task</button>
+          <button class="btn btn-danger btn-sm" onclick="deleteItem('/api/pm/rnd?id=${r.id}')">Delete</button>
+        </div>
+      </div>
+      ${r.hypothesis ? `<div style="margin-bottom:6px;"><small style="color:var(--muted)">HYPOTHESIS</small><div>${esc(r.hypothesis)}</div></div>` : ''}
+      ${r.findings ? `<div style="margin-bottom:6px;"><small style="color:var(--muted)">FINDINGS</small><div>${esc(r.findings)}</div></div>` : ''}
+      ${r.decision ? `<div class="pill green" style="border-radius:8px;padding:6px 10px;display:block;margin:8px 0;">✓ Decision: ${esc(r.decision)}</div>` : ''}
+      ${(r.referenceLinks||[]).length ? `<div style="margin-top:6px;">${r.referenceLinks.map(u => `<a href="${esc(u)}" target="_blank" style="display:inline-block;margin-right:12px;font-size:12px;">🔗 ${esc(u)}</a>`).join('')}</div>` : ''}
+    </div>
+  `).join('') : '<div class="card"><div class="metric-sub">No R&amp;D notes yet. Add technical spikes, package benchmarks, or architecture decisions above.</div></div>';
+
+  // Meetings
+  const meets = pm.meetingNotes || [];
+  document.getElementById('meetingsContainer').innerHTML = meets.length ? meets.map(m => `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <b style="font-size:15px;">${esc(m.title)}</b>
+          <span class="pill purple" style="margin-left:8px;">${esc(m.meetingType)}</span>
+          <span class="metric-sub" style="margin-left:8px;">${fmtDate(m.date)}${m.attendees ? ' · ' + esc(m.attendees) : ''}</span>
+        </div>
+        <button class="btn btn-danger btn-sm" onclick="deleteItem('/api/pm/meetings?id=${m.id}')">Delete</button>
+      </div>
+      ${m.notes ? `<div style="margin-bottom:8px;white-space:pre-wrap;">${esc(m.notes)}</div>` : ''}
+      ${m.decisions ? `<div class="pill blue" style="border-radius:8px;padding:6px 10px;display:block;margin-bottom:8px;">Decisions: ${esc(m.decisions)}</div>` : ''}
+      ${(m.actionItems||[]).length ? `
+        <div style="margin-top:8px;">
+          <div class="metric-sub" style="margin-bottom:6px;font-weight:700;">ACTION ITEMS</div>
+          ${m.actionItems.map(it => `
+            <div class="item-row" style="padding:6px 10px;">
+              <div>${it.convertedToTask ? '✅' : '⬜'} ${esc(it.title)} ${it.owner ? `<span class="pill blue">@${esc(it.owner)}</span>` : ''}</div>
+              ${it.convertedToTask
+                ? '<span class="pill green">Task Created</span>'
+                : `<button class="btn btn-sm" onclick="convertAction('${m.id}','${it.id}')">+ Create Task</button>`}
+            </div>
+          `).join('')}
+        </div>
+      ` : ''}
+    </div>
+  `).join('') : '<div class="card"><div class="metric-sub">No meeting notes yet.</div></div>';
+
+  // Git Panel
+  const g = pm.git || {};
+  document.getElementById('gitPanel').innerHTML = g.isGitRepo ? `
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+      <span class="pill purple">⎇ ${esc(g.currentBranch)}</span>
+      ${g.aheadBehind ? `<span class="pill blue mono">${esc(g.aheadBehind)}</span>` : ''}
+      <span class="pill ${g.dirtyCount ? 'orange' : 'green'}">${g.dirtyCount ? g.dirtyCount + ' modified' : 'Clean tree'}</span>
+      ${g.browserURL ? `
+        <a class="btn btn-primary btn-sm" href="${esc(g.browserURL)}" target="_blank">Open Repo ↗</a>
+        ${g.browserURL.includes('github.com') ? `<a class="btn btn-sm" href="${esc(g.browserURL)}/pulls" target="_blank">PRs</a><a class="btn btn-sm" href="${esc(g.browserURL)}/issues" target="_blank">Issues</a>` : ''}
+      ` : ''}
+    </div>
+    ${g.lastCommitSummary ? `<div class="mono" style="font-size:12px;color:var(--muted);">Latest: ${esc(g.lastCommitSummary)}</div>` : ''}
+    ${g.remoteURL ? `<div class="mono" style="font-size:11.5px;color:var(--muted);margin-top:3px;">Origin: ${esc(g.remoteURL)}</div>` : ''}
+  ` : '<div class="metric-sub">No .git repository detected in this folder.</div>';
+
+  // Resource Links
+  const links = pm.resourceLinks || [];
+  document.getElementById('linksList').innerHTML = links.length ? links.map(l => `
+    <div class="item-row">
+      <div style="min-width:0;flex:1;">
+        <div><b>${esc(l.title)}</b> <span class="pill">${esc(l.category)}</span></div>
+        <div class="mono" style="font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;">${esc(l.urlOrPath)}</div>
+        ${l.notes ? `<div class="metric-sub">${esc(l.notes)}</div>` : ''}
+      </div>
+      <div style="display:flex;gap:6px;">
+        ${l.isLocalPath ? '' : `<a class="btn btn-sm" href="${esc(l.urlOrPath.includes('://') ? l.urlOrPath : 'https://' + l.urlOrPath)}" target="_blank">Open ↗</a>`}
+        <button class="btn btn-danger btn-sm" onclick="deleteItem('/api/pm/links?id=${l.id}')">✕</button>
+      </div>
+    </div>
+  `).join('') : '<div class="metric-sub">No resource links saved yet.</div>';
+
+  // Assets
+  const locAssets = pm.localAssetFolders || [];
+  document.getElementById('localAssetsList').innerHTML = locAssets.length ? `
+    <div class="metric-sub" style="margin-bottom:6px;font-weight:700;">AUTO-DETECTED LOCAL FOLDERS</div>
+    ${locAssets.map(a => `<div class="item-row" style="padding:6px 10px;"><span class="mono">📁 ${esc(a.relativePath)}</span><span class="metric-sub">${a.fileCount} files · ${fmtBytes(a.sizeBytes)}</span></div>`).join('')}
+  ` : '';
+  const assets = pm.assetLinks || [];
+  document.getElementById('assetsList').innerHTML = assets.length ? assets.map(a => `
+    <div class="item-row">
+      <div style="min-width:0;flex:1;">
+        <div><b>${esc(a.title)}</b> <span class="pill purple">${esc(a.kind)}</span></div>
+        <div class="mono" style="font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;">${esc(a.location)}</div>
+      </div>
+      <div style="display:flex;gap:6px;">
+        ${a.location.startsWith('/') ? '' : `<a class="btn btn-sm" href="${esc(a.location.includes('://') ? a.location : 'https://' + a.location)}" target="_blank">Open ↗</a>`}
+        <button class="btn btn-danger btn-sm" onclick="deleteItem('/api/pm/assets?id=${a.id}')">✕</button>
+      </div>
+    </div>
+  `).join('') : '<div class="metric-sub">No external asset links yet.</div>';
+
+  // Cloud & Secrets
+  const cl = pm.cloud || {};
+  document.getElementById('cloudProviderBadge').textContent = (cl.provider || 'Cloudflare R2') + (cl.hasCredentials ? ' · Keys Saved' : '');
+  document.getElementById('cloudStatus').textContent = cl.statusMessage || (cl.detectedGitHubUser ? `GitHub CLI signed in as @${cl.detectedGitHubUser}` : 'Ready to configure.');
+  if (!cloudFormInitialized && cl.provider) {
+    document.getElementById('cProvider').value = cl.provider;
+    document.getElementById('cAccountId').value = cl.accountID || '';
+    document.getElementById('cEndpoint').value = cl.customEndpoint || '';
+    document.getElementById('cBucket').value = cl.bucketName || 'flutterpulse-backups';
+    document.getElementById('cRegion').value = cl.region || 'auto';
+    document.getElementById('cPrefix').value = cl.keyPrefix || 'flutterpulse';
+    document.getElementById('cGhRepo').value = cl.githubRepo || '';
+    document.getElementById('cGhBranch').value = cl.githubBranch || 'main';
+    document.getElementById('cIncWS').checked = cl.includeWorkspaceData !== false;
+    document.getElementById('cIncSec').checked = cl.includeProjectSecrets !== false;
+    syncCloudFieldsVisibility();
+    cloudFormInitialized = true;
+  }
+
+  const remotes = cl.remoteObjects || [];
+  document.getElementById('remoteBackupsList').innerHTML = remotes.length ? remotes.map(o => `
+    <div class="item-row">
+      <div style="min-width:0;flex:1;">
+        <div class="mono" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;">${o.key.endsWith('.enc') ? '🔒 ' : '☁️ '}${esc(o.key)}</div>
+        <div class="metric-sub">${fmtBytes(o.sizeBytes)} · ${esc(o.lastModified)} · ${esc(o.bucketOrRepo)}</div>
+      </div>
+      <button class="btn btn-sm" onclick="restoreCloud('${esc(o.key)}','${esc(o.provider)}','${esc(o.bucketOrRepo)}')">Restore</button>
+    </div>
+  `).join('') : '<div class="metric-sub">No remote snapshots loaded yet. Click "Test &amp; List Remote" or upload a backup.</div>';
+
+  const secs = pm.scannedSecrets || [];
+  const miss = pm.missingGitIgnoreRules || [];
+  document.getElementById('btnProtectGi').style.display = miss.length ? 'inline-flex' : 'none';
+  document.getElementById('secretsList').innerHTML = (miss.length ? `<div class="pill orange" style="border-radius:8px;padding:6px 10px;display:block;margin-bottom:10px;">⚠️ Missing .gitignore patterns: ${esc(miss.join(', '))}</div>` : '')
+    + (secs.length ? secs.map(s => `
+      <div class="item-row" style="padding:7px 10px;">
+        <div>
+          <div class="mono" style="font-size:12px;">${esc(s.relativePath)}</div>
+          <div class="metric-sub">${fmtBytes(s.sizeBytes)}</div>
+        </div>
+        <span class="pill ${s.isGitIgnored ? 'green' : 'orange'}">${s.isGitIgnored ? 'Git-ignored' : 'NOT ignored!'}</span>
+      </div>
+    `).join('') : '<div class="metric-sub">No secret files detected in this project.</div>');
+}
+
+function renderTimeline(tasks) {
+  const el = document.getElementById('timelineContainer');
+  if (!tasks.length) { el.innerHTML = '<div class="metric-sub">Add tasks with start &amp; due dates to see the timeline.</div>'; return; }
+  const sorted = [...tasks].sort((a, b) => new Date(a.startDate) - new Date(b.startDate));
+  const dayMs = 86400000;
+  const toDay = d => Math.floor(new Date(d).setHours(0,0,0,0) / dayMs);
+  const today = toDay(new Date());
+  const minD = Math.min(...sorted.map(t => toDay(t.startDate)));
+  const maxD = Math.max(minD + 7, ...sorted.map(t => toDay(t.dueDate)));
+  const span = Math.max(7, maxD - minD + 1);
+  document.getElementById('tlRange').textContent = `${fmtDate(sorted[0].startDate)} → ${fmtDate(new Date(maxD * dayMs))}`;
+  const todayPct = ((today - minD) / span) * 100;
+  const colorMap = { Pending:'#fb923c', Upcoming:'#38bdf8', 'In Progress':'#a78bfa', Completed:'#34d399' };
+
+  el.innerHTML = sorted.map(t => {
+    const sOff = Math.max(0, toDay(t.startDate) - minD);
+    const dur = Math.max(1, toDay(t.dueDate) - toDay(t.startDate) + 1);
+    const left = (sOff / span) * 100;
+    const width = Math.max(4, Math.min(100 - left, (dur / span) * 100));
+    return `
+      <div class="tl-row">
+        <div><div style="font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(t.title)}</div><div class="metric-sub">${fmtDate(t.startDate)} → ${fmtDate(t.dueDate)}</div></div>
+        <div class="tl-track">
+          ${todayPct >= 0 && todayPct <= 100 ? `<div class="tl-today" style="left:${todayPct}%"></div>` : ''}
+          <div class="tl-bar" style="left:${left}%;width:${width}%;background:${colorMap[t.status]||'#38bdf8'}">${esc(t.status)}</div>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+// Actions
+async function triggerOptimize(action) {
+  try { await api('POST', '/api/optimize', { action }); toast('Triggered: ' + action); setTimeout(refreshAll, 1200); }
+  catch (e) { toast('Error: ' + e.message); }
+}
+
+async function launchEmulator(id) {
+  try { await api('POST', '/api/emulator/launch', { id }); toast('Booting emulator...'); setTimeout(refreshAll, 2000); }
+  catch (e) { toast('Error: ' + e.message); }
+}
+
+async function runProjectCmd(command) {
+  try {
+    document.getElementById('cmdTerminal').textContent = 'Running `' + command + '`...';
+    await api('POST', '/api/project/command', { command });
+    const poll = setInterval(async () => {
+      const out = await api('GET', '/api/project/output');
+      document.getElementById('cmdTerminal').textContent = out.output || 'Running...';
+      if (!out.isRunning) clearInterval(poll);
+    }, 900);
+  } catch (e) { toast('Error: ' + e.message); }
+}
+
+async function selectCustomProject() {
+  const path = document.getElementById('customProjPath').value.trim();
+  if (!path) return;
+  await api('POST', '/api/project/select', { path });
+  document.getElementById('customProjPath').value = '';
+  toast('Selected project folder');
+  await refreshAll();
+}
+
+async function addTask() {
+  const title = document.getElementById('tTitle').value.trim();
+  if (!title) return toast('Enter a task title');
+  await api('POST', '/api/pm/tasks', {
+    title,
+    category: document.getElementById('tCat').value.trim() || 'Feature',
+    status: document.getElementById('tStatus').value,
+    priority: document.getElementById('tPriority').value,
+    startDate: document.getElementById('tStart').value,
+    dueDate: document.getElementById('tDue').value,
+    notes: document.getElementById('tNotes').value.trim()
+  });
+  document.getElementById('tTitle').value = '';
+  document.getElementById('tNotes').value = '';
+  toast('Task added');
+  await refreshAll();
+}
+
+async function updateTaskStatus(id, status) {
+  await api('PATCH', '/api/pm/tasks', { id, status });
+  await refreshAll();
+}
+
+async function addLog() {
+  const summary = document.getElementById('lSummary').value.trim();
+  if (!summary) return toast('Enter log summary');
+  await api('POST', '/api/pm/logs', {
+    date: document.getElementById('lDate').value,
+    tag: document.getElementById('lTag').value.trim() || 'Development',
+    hoursWorked: parseFloat(document.getElementById('lHours').value) || 1,
+    summary,
+    blockers: document.getElementById('lBlockers').value.trim(),
+    nextSteps: document.getElementById('lNext').value.trim()
+  });
+  document.getElementById('lSummary').value = '';
+  document.getElementById('lBlockers').value = '';
+  document.getElementById('lNext').value = '';
+  toast('Daily log saved');
+  await refreshAll();
+}
+
+async function addRnD() {
+  const title = document.getElementById('rTitle').value.trim();
+  if (!title) return toast('Enter R&D title');
+  const refs = document.getElementById('rRefs').value.split(',').map(s => s.trim()).filter(Boolean);
+  await api('POST', '/api/pm/rnd', {
+    title,
+    topic: document.getElementById('rTopic').value.trim() || 'Architecture',
+    status: document.getElementById('rStatus').value,
+    hypothesis: document.getElementById('rHyp').value.trim(),
+    findings: document.getElementById('rFind').value.trim(),
+    decision: document.getElementById('rDec').value.trim(),
+    referenceLinks: refs
+  });
+  ['rTitle','rHyp','rFind','rDec','rRefs'].forEach(id => document.getElementById(id).value = '');
+  toast('R&D note saved');
+  await refreshAll();
+}
+
+async function updateRnDStatus(id, status) {
+  await api('PATCH', '/api/pm/rnd', { id, status });
+  await refreshAll();
+}
+
+async function convertRnD(id) {
+  await api('POST', '/api/pm/rnd/convert', { id });
+  toast('Created Pending task from R&D note');
+  await refreshAll();
+}
+
+async function addMeeting() {
+  const title = document.getElementById('mTitle').value.trim();
+  if (!title) return toast('Enter meeting title');
+  const actionItems = document.getElementById('mActions').value.split('\n').map(l => l.trim()).filter(Boolean).map(line => {
+    const [t, owner] = line.split('|').map(x => x.trim());
+    return { title: t, owner: owner || '' };
+  });
+  await api('POST', '/api/pm/meetings', {
+    title,
+    meetingType: document.getElementById('mType').value,
+    date: document.getElementById('mDate').value,
+    attendees: document.getElementById('mAtt').value.trim(),
+    notes: document.getElementById('mNotes').value.trim(),
+    decisions: document.getElementById('mDecisions').value.trim(),
+    actionItems
+  });
+  ['mTitle','mAtt','mNotes','mActions','mDecisions'].forEach(id => document.getElementById(id).value = '');
+  toast('Meeting saved');
+  await refreshAll();
+}
+
+async function convertAction(meetingID, itemID) {
+  await api('POST', '/api/pm/meetings/convert-action', { meetingID, itemID });
+  toast('Action item converted to Pending task');
+  await refreshAll();
+}
+
+async function addLink() {
+  const title = document.getElementById('lkTitle').value.trim();
+  const urlOrPath = document.getElementById('lkUrl').value.trim();
+  if (!title || !urlOrPath) return toast('Enter title & URL');
+  await api('POST', '/api/pm/links', {
+    title, urlOrPath,
+    category: document.getElementById('lkCat').value,
+    notes: document.getElementById('lkNotes').value.trim()
+  });
+  ['lkTitle','lkUrl','lkNotes'].forEach(id => document.getElementById(id).value = '');
+  toast('Link saved');
+  await refreshAll();
+}
+
+async function addAsset() {
+  const title = document.getElementById('asTitle').value.trim();
+  const location = document.getElementById('asLoc').value.trim();
+  if (!title || !location) return toast('Enter asset title & location');
+  await api('POST', '/api/pm/assets', { title, location, kind: document.getElementById('asKind').value });
+  ['asTitle','asLoc'].forEach(id => document.getElementById(id).value = '');
+  toast('Asset link saved');
+  await refreshAll();
+}
+
+async function deleteItem(url) {
+  await api('DELETE', url);
+  toast('Deleted');
+  await refreshAll();
+}
+
+async function gitFetch() {
+  await api('POST', '/api/pm/git/fetch', {});
+  toast('Running git fetch...');
+  setTimeout(refreshAll, 1500);
+}
+
+async function rescanSecrets() {
+  await api('POST', '/api/pm/secrets/rescan', {});
+  toast('Rescanning project secrets...');
+  setTimeout(refreshAll, 1000);
+}
+
+async function protectGitIgnore() {
+  await api('POST', '/api/pm/secrets/gitignore', {});
+  toast('Updated .gitignore with secret protection rules');
+  setTimeout(refreshAll, 800);
+}
+
+function syncCloudFieldsVisibility() {
+  const isGH = document.getElementById('cProvider').value.includes('GitHub');
+  document.getElementById('ghFields').style.display = isGH ? 'block' : 'none';
+  document.getElementById('s3Fields').style.display = isGH ? 'none' : 'block';
+}
+
+async function saveCloudConfig() {
+  await api('POST', '/api/pm/cloud/config', {
+    provider: document.getElementById('cProvider').value,
+    accountID: document.getElementById('cAccountId').value.trim(),
+    customEndpoint: document.getElementById('cEndpoint').value.trim(),
+    bucketName: document.getElementById('cBucket').value.trim(),
+    region: document.getElementById('cRegion').value.trim() || 'auto',
+    keyPrefix: document.getElementById('cPrefix').value.trim(),
+    githubRepo: document.getElementById('cGhRepo').value.trim(),
+    githubBranch: document.getElementById('cGhBranch').value.trim() || 'main',
+    includeWorkspaceData: document.getElementById('cIncWS').checked,
+    includeProjectSecrets: document.getElementById('cIncSec').checked,
+    accessKeyID: document.getElementById('cAccessKey').value.trim(),
+    secretAccessKey: document.getElementById('cSecretKey').value.trim()
+  });
+  document.getElementById('cAccessKey').value = '';
+  document.getElementById('cSecretKey').value = '';
+  toast('Saved cloud backup settings');
+  await refreshAll();
+}
+
+async function ensureGhVault() {
+  await saveCloudConfig();
+  await api('POST', '/api/pm/cloud/vault', {});
+  toast('Verifying / creating private GitHub vault...');
+  setTimeout(refreshAll, 2000);
+}
+
+async function testCloud() {
+  await saveCloudConfig();
+  await api('POST', '/api/pm/cloud/test', {});
+  toast('Testing cloud connection...');
+  setTimeout(refreshAll, 2200);
+}
+
+async function triggerCloudBackup() {
+  await saveCloudConfig();
+  const pw = document.getElementById('cPassword').value;
+  await api('POST', '/api/pm/cloud/backup', { password: pw });
+  toast('Uploading encrypted cloud backup...');
+  setTimeout(refreshAll, 3000);
+}
+
+async function restoreCloud(key, provider, bucketOrRepo) {
+  const pw = key.endsWith('.enc') ? prompt('Enter AES-256 decryption password for ' + key + ':', document.getElementById('cPassword').value || '') : '';
+  if (key.endsWith('.enc') && !pw) return;
+  await api('POST', '/api/pm/cloud/restore', { key, provider, bucketOrRepo, password: pw, restoreWorkspace: true });
+  toast('Downloading & restoring backup...');
+  setTimeout(refreshAll, 2500);
+}
+
+refreshAll();
+setInterval(refreshAll, 3000);
+</script>
+</body>
+</html>

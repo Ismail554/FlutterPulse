@@ -19,12 +19,16 @@ CLANG_MODULE_CACHE_PATH=/tmp/flutterpulse_modcache swiftc \
   -sdk "$(xcrun --sdk macosx --show-sdk-path)" \
   -framework AppKit \
   -framework SwiftUI \
+  -framework Network \
   -o "$MACOS_DIR/$APP_NAME" \
   "$ROOT_DIR"/Sources/*.swift
 
 cp "$ROOT_DIR/Resources/Info.plist" "$CONTENTS/Info.plist"
 if [[ -f "$ROOT_DIR/Resources/AppIcon.icns" ]]; then
   cp "$ROOT_DIR/Resources/AppIcon.icns" "$RES_DIR/AppIcon.icns"
+fi
+if [[ -d "$ROOT_DIR/Resources/WebAdmin" ]]; then
+  cp -R "$ROOT_DIR/Resources/WebAdmin" "$RES_DIR/WebAdmin"
 fi
 
 codesign --force --deep --sign - "$APP_BUNDLE"

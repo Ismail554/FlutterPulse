@@ -3,6 +3,7 @@ import SwiftUI
 struct MenuBarView: View {
     @ObservedObject var monitor: SystemMonitor
     @ObservedObject var optimizer: OptimizerService
+    @ObservedObject var webAdmin: WebAdminServer
     @Environment(\.openWindow) private var openWindow
     @AppStorage("singleEmulatorGuard") private var singleEmulatorGuard = true
 
@@ -105,9 +106,12 @@ struct MenuBarView: View {
             Divider()
 
             HStack {
-                Button("Open Dashboard") {
+                Button("Dashboard") {
                     NSApp.activate(ignoringOtherApps: true)
                     openWindow(id: "dashboard")
+                }
+                Button("Web Admin") {
+                    webAdmin.openInBrowser()
                 }
                 Spacer()
                 Button("Quit") {
