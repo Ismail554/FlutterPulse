@@ -6,8 +6,32 @@ enum PMSubTab: String, CaseIterable, Identifiable {
     case tasks = "Tasks"
     case timeline = "Timeline"
     case dailyLog = "Daily Log"
-    case secrets = "Secrets & Backup"
+    case rnd = "R&D"
+    case meetings = "Meetings"
+    case links = "Links & Git"
+    case assets = "Assets"
+    case secrets = "Secrets & Cloud"
 
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .progress: return "chart.pie"
+        case .tasks: return "checklist"
+        case .timeline: return "calendar.day.timeline.left"
+        case .dailyLog: return "book"
+        case .rnd: return "flask"
+        case .meetings: return "person.2"
+        case .links: return "link"
+        case .assets: return "photo.on.rectangle.angled"
+        case .secrets: return "lock.icloud"
+        }
+    }
+}
+
+enum PMTaskViewMode: String, CaseIterable, Identifiable {
+    case list = "List"
+    case board = "Kanban"
     var id: String { rawValue }
 }
 
@@ -30,6 +54,7 @@ struct ProjectManagementView: View {
     @State private var subTab: PMSubTab = .progress
 
     // Task form state
+    @State private var taskViewMode: PMTaskViewMode = .list
     @State private var taskFilter: PMTaskFilter = .all
     @State private var taskSearch = ""
     @State private var newTaskTitle = ""
@@ -79,9 +104,24 @@ struct ProjectManagementView: View {
             VStack(spacing: 10) {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Project: \(activeProjectName)")
-                            .font(.headline)
-                        Text(activeProjectPath.isEmpty ? "Pick any project folder (Flutter or general) to manage tasks, logs, timeline & secret backups." : activeProjectPath)
+                        HStack(spacing: 8) {
+                            Text("Project: \(activeProjectName)")
+                                .font(.headline)
+                            if pmStore.gitStatus.isGitRepo {
+                                Label(pmStore.gitStatus.currentBranch, systemImage: "arrow.triangle.branch")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.purple.opacity(0.14), in: Capsule())
+                                    .foregroundStyle(.purple)
+                                if pmStore.gitStatus.dirtyCount > 0 {
+                                    Text("\(pmStore.gitStatus.dirtyCount) dirty")
+                                        .font(.caption2)
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+                        }
+                        Text(activeProjectPath.isEmpty ? "Pick any project folder (Flutter or general) to manage tasks, R&D, meetings, links, assets & cloud backups." : activeProjectPath)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -94,6 +134,7 @@ struct ProjectManagementView: View {
                                 Button(proj.name) {
                                     selectedProjectPath = proj.path
                                     pmStore.scanSecrets(for: proj.path)
+                                    pmStore.refreshProjectContext(for: proj.path)
                                 }
                             }
                         }
@@ -104,16 +145,31 @@ struct ProjectManagementView: View {
                             selectedProjectPath = url.path
                             monitor.refreshEnvironment(customProjectPath: url.path)
                             pmStore.scanSecrets(for: url.path)
+                            pmStore.refreshProjectContext(for: url.path)
                         }
                     }
                 }
 
-                Picker("Section", selection: $subTab) {
-                    ForEach(PMSubTab.allCases) { tab in
-                        Text(tab.rawValue).tag(tab)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(PMSubTab.allCases) { tab in
+                            Button {
+                                subTab = tab
+                            } label: {
+                                Label(tab.rawValue, systemImage: tab.icon)
+                                    .font(.caption.weight(subTab == tab ? .semibold : .medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        subTab == tab ? Color.accentColor : Color.secondary.opacity(0.12),
+                                        in: Capsule()
+                                    )
+                                    .foregroundStyle(subTab == tab ? Color.white : Color.primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
-                .pickerStyle(.segmented)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
@@ -129,14 +185,20 @@ struct ProjectManagementView: View {
                     case .tasks: tasksView
                     case .timeline: timelineView
                     case .dailyLog: dailyLogView
+                    case .rnd: ProjectRnDView(pmStore: pmStore, projectPath: activeProjectPath)
+                    case .meetings: ProjectMeetingsView(pmStore: pmStore, projectPath: activeProjectPath)
+                    case .links: ProjectLinksAndGitView(pmStore: pmStore, projectPath: activeProjectPath)
+                    case .assets: ProjectAssetsView(pmStore: pmStore, projectPath: activeProjectPath)
                     case .secrets: secretsView
                     }
                 }
                 .onAppear {
                     pmStore.scanSecrets(for: activeProjectPath)
+                    pmStore.refreshProjectContext(for: activeProjectPath)
                 }
                 .onChange(of: activeProjectPath) { _, newVal in
                     pmStore.scanSecrets(for: newVal)
+                    pmStore.refreshProjectContext(for: newVal)
                 }
             }
         }
@@ -163,6 +225,7 @@ struct ProjectManagementView: View {
                     selectedProjectPath = url.path
                     monitor.refreshEnvironment(customProjectPath: url.path)
                     pmStore.scanSecrets(for: url.path)
+                    pmStore.refreshProjectContext(for: url.path)
                 }
             }
             .buttonStyle(.borderedProminent)
@@ -181,6 +244,10 @@ struct ProjectManagementView: View {
         let inProg = projectTasks.filter { $0.status == .inProgress }.count
         let overdue = projectTasks.filter { $0.isOverdue }.count
         let pct = total > 0 ? Double(done) / Double(total) : 0.0
+        let rndCount = pmStore.rndEntries(for: activeProjectPath).count
+        let meetingCount = pmStore.meetings(for: activeProjectPath).count
+        let linksAndAssetsCount = pmStore.links(for: activeProjectPath).count + pmStore.assets(for: activeProjectPath).count
+        let cloudBackupsCount = pmStore.data.cloudBackupRecords.filter { $0.projectPath == activeProjectPath }.count
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -200,13 +267,17 @@ struct ProjectManagementView: View {
                     .padding(6)
                 }
 
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 12)], spacing: 12) {
                     PMStatCard(title: "Pending", value: "\(pending)", color: .orange, icon: "clock")
                     PMStatCard(title: "Upcoming", value: "\(upcoming)", color: .blue, icon: "calendar")
                     PMStatCard(title: "In Progress", value: "\(inProg)", color: .purple, icon: "play.circle")
                     PMStatCard(title: "Overdue", value: "\(overdue)", color: overdue > 0 ? .red : .green, icon: "exclamationmark.triangle")
                     PMStatCard(title: "Daily Logs", value: "\(projectLogs.count)", color: .teal, icon: "book")
+                    PMStatCard(title: "R&D Notes", value: "\(rndCount)", color: .indigo, icon: "flask")
+                    PMStatCard(title: "Meetings", value: "\(meetingCount)", color: .cyan, icon: "person.2")
+                    PMStatCard(title: "Links & Assets", value: "\(linksAndAssetsCount)", color: .pink, icon: "link")
                     PMStatCard(title: "Secret Files", value: "\(pmStore.scannedSecrets.count)", color: pmStore.missingGitIgnoreRules.isEmpty ? .green : .orange, icon: "lock.shield")
+                    PMStatCard(title: "Cloud Backups", value: "\(cloudBackupsCount)", color: cloudBackupsCount > 0 ? .green : .secondary, icon: "icloud.and.arrow.up")
                 }
 
                 HStack(alignment: .top, spacing: 12) {
@@ -267,14 +338,29 @@ struct ProjectManagementView: View {
                             if let latestBackup = pmStore.data.backupRecords.first(where: { $0.projectPath == activeProjectPath }) {
                                 HStack {
                                     Image(systemName: "checkmark.shield.fill").foregroundStyle(.green)
-                                    Text("Last backup: \(latestBackup.createdAt.formatted(date: .abbreviated, time: .shortened)) (\(latestBackup.fileCount) files)")
+                                    Text("Local backup: \(latestBackup.createdAt.formatted(date: .abbreviated, time: .shortened)) (\(latestBackup.fileCount) files)")
                                         .font(.caption)
                                 }
                             } else {
                                 HStack {
                                     Image(systemName: "exclamationmark.shield").foregroundStyle(.orange)
-                                    Text("No secret backup recorded yet for this project.")
+                                    Text("No local secret backup recorded yet.")
                                         .font(.caption)
+                                }
+                            }
+
+                            if let latestCloud = pmStore.data.cloudBackupRecords.first(where: { $0.projectPath == activeProjectPath }) {
+                                HStack {
+                                    Image(systemName: "checkmark.icloud.fill").foregroundStyle(.blue)
+                                    Text("Cloud (\(latestCloud.provider.shortName)): \(latestCloud.createdAt.formatted(date: .abbreviated, time: .shortened))")
+                                        .font(.caption)
+                                }
+                            } else {
+                                HStack {
+                                    Image(systemName: "icloud.slash").foregroundStyle(.secondary)
+                                    Text("No cloud backup yet — configure Cloudflare R2 or GitHub Vault in Secrets & Cloud.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
                                 }
                             }
                         }
@@ -321,6 +407,14 @@ struct ProjectManagementView: View {
                     }
                 }
                 .frame(maxWidth: 160)
+
+                Picker("View", selection: $taskViewMode) {
+                    ForEach(PMTaskViewMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 140)
 
                 Spacer()
 
@@ -394,6 +488,83 @@ struct ProjectManagementView: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Spacer()
+                }
+            } else if taskViewMode == .board {
+                ScrollView(.horizontal, showsIndicators: true) {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(PMTaskStatus.allCases) { status in
+                            let colTasks = filteredTasks.filter { $0.status == status }
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Label(status.rawValue, systemImage: status.icon)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(status.color)
+                                    Spacer()
+                                    Text("\(colTasks.count)")
+                                        .font(.caption2.monospacedDigit())
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1)
+                                        .background(status.color.opacity(0.15), in: Capsule())
+                                        .foregroundStyle(status.color)
+                                }
+                                Divider()
+                                ScrollView {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        ForEach(colTasks) { task in
+                                            VStack(alignment: .leading, spacing: 5) {
+                                                Text(task.title)
+                                                    .font(.callout.weight(.medium))
+                                                    .strikethrough(task.status == .completed)
+                                                HStack(spacing: 5) {
+                                                    Text(task.category)
+                                                        .font(.caption2)
+                                                        .padding(.horizontal, 5)
+                                                        .padding(.vertical, 1)
+                                                        .background(Color.secondary.opacity(0.15), in: Capsule())
+                                                    Text(task.priority.rawValue)
+                                                        .font(.caption2.weight(.semibold))
+                                                        .foregroundStyle(task.priority.color)
+                                                }
+                                                if !task.notes.isEmpty {
+                                                    Text(task.notes)
+                                                        .font(.caption2)
+                                                        .foregroundStyle(.secondary)
+                                                        .lineLimit(2)
+                                                }
+                                                HStack {
+                                                    Text("Due \(task.dueDate.formatted(date: .abbreviated, time: .omitted))")
+                                                        .font(.caption2)
+                                                        .foregroundStyle(task.isOverdue ? .red : .secondary)
+                                                    Spacer()
+                                                    Menu("Move") {
+                                                        ForEach(PMTaskStatus.allCases) { nextStatus in
+                                                            Button(nextStatus.rawValue) {
+                                                                pmStore.updateTaskStatus(task.id, status: nextStatus)
+                                                            }
+                                                        }
+                                                        Divider()
+                                                        Button("Delete", role: .destructive) {
+                                                            pmStore.deleteTask(task.id)
+                                                        }
+                                                    }
+                                                    .controlSize(.mini)
+                                                    .fixedSize()
+                                                }
+                                            }
+                                            .padding(8)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+                                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.secondary.opacity(0.2)))
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(10)
+                            .frame(width: 235)
+                            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                        }
+                    }
+                    .padding(14)
                 }
             } else {
                 List {
@@ -640,13 +811,16 @@ struct ProjectManagementView: View {
         }
     }
 
-    // MARK: - 5. Secret Files & Drive Backup
+    // MARK: - 5. Secret Files, Cloud Hosting & Drive Backup
 
     private var secretsView: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                // Free Cloud Hosting & Encrypted Backup (Cloudflare R2 / GitHub Private Vault / Backblaze B2)
+                CloudBackupSectionView(pmStore: pmStore, projectPath: activeProjectPath)
+
                 // Backup Drive Location Card
-                GroupBox("Backup Drive / Cloud Folder Location") {
+                GroupBox("Local / External Drive / iCloud Folder Backup") {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 10) {
                             Image(systemName: "externaldrive.connected.to.line.below")

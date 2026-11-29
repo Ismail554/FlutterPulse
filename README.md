@@ -24,11 +24,19 @@ A native macOS menu bar app for Flutter developers — live system monitoring, r
 - **Project runner** — run Flutter commands (analyze, test, build) from the app
 
 ### 📋 Project Manager
-- **Task tracking** — Pending, Upcoming, In Progress, Completed with priorities
-- **Timeline view** — visual Gantt-style task timeline
+- **Task tracking & Kanban board** — Pending, Upcoming, In Progress, Completed with priorities, search, filters, and List / Kanban board toggle
+- **Timeline view** — visual Gantt-style task timeline with today marker
 - **Daily log** — track work summaries, blockers, hours, and next steps
-- **Secrets & backup** — scan for `.env`, keystore, Firebase configs; backup with optional AES-256 encryption
-- **Progress dashboard** — at-a-glance project health overview
+- **R&D Hub** — structured technical spikes (Topic, Status, Hypothesis, Findings & Benchmarks, Decision, Reference URLs) with 1-click **Convert to Task** & **Export Markdown**
+- **Meeting Notes** — Standup, Sprint Planning, Client Review, Architecture & Retro notes with dynamic Action Items (**Create Task** in 1 click) & **Export Markdown**
+- **Links & Git Context** — live Git inspector (branch, ahead/behind, dirty count, latest commit, `git fetch`, 1-click Open Repo / PRs / Issues) + categorized Resource Links & local file links
+- **Assets Hub** — auto-detected local asset folders (`assets/`, `images/`, `fonts/`, `Assets.xcassets`) + Figma / Google Drive / Lottie / Icon pack links
+- **Secrets & Free Cloud Hosting-Backup** — auto-scans `.env*`, Firebase configs, `.p12`/`.jks`/`key.properties`; `.gitignore` protection; AES-256 encrypted backups to:
+  - **Cloudflare R2** (10 GB/month free, $0 egress — native pure-Swift AWS SigV4)
+  - **GitHub Private Vault** (100% free unlimited private repos via `gh` CLI, strictly encrypted)
+  - **Backblaze B2 / Custom S3** (10 GB free S3-compatible)
+  - **Local / External Drive / iCloud Drive** snapshots with 1-click restore
+- **Progress dashboard** — at-a-glance project health, Git branch, knowledge counts & cloud backup status
 
 ### 🖥️ Menu Bar Integration
 - **Always-visible memory pressure indicator** — color-coded dot (green/yellow/red)
@@ -70,9 +78,13 @@ FlutterPulse/
 │   ├── OptimizerService.swift          # Optimization actions & project runner
 │   ├── DashboardView.swift             # Main window with tabbed dashboard
 │   ├── MenuBarView.swift               # Menu bar popover UI
-│   ├── ProjectManagementModels.swift   # Task, log, secrets data models
-│   ├── ProjectManagementStore.swift    # JSON persistence & CRUD operations
-│   └── ProjectManagementView.swift     # Project manager UI (tabs & forms)
+│   ├── ProjectManagementModels.swift   # Task, log, R&D, meeting, link, asset & cloud models
+│   ├── ProjectManagementStore.swift    # JSON persistence, Git/asset scanners & CRUD
+│   ├── ProjectManagementView.swift     # Project manager UI (Progress, Tasks/Kanban, Timeline, Logs)
+│   ├── ProjectLinksAndAssetsView.swift # Live Git inspector, Resource Links & Assets Hub
+│   ├── ProjectKnowledgeView.swift      # R&D Hub & Meeting Notes with Markdown export
+│   ├── CloudBackupService.swift        # Pure-Swift Cloudflare R2/S3 SigV4 & GitHub Private Vault engine
+│   └── CloudBackupView.swift           # Cloud backup configuration, remote list & restore UI
 ├── Resources/
 │   ├── Info.plist                       # Bundle configuration
 │   └── AppIcon.icns                     # Custom Flutter-themed icon
@@ -86,7 +98,8 @@ FlutterPulse/
 
 - **Settings**: `UserDefaults` (standard macOS preferences)
 - **Project data**: `~/Library/Application Support/FlutterPulse/pm_store.json`
-- **Secret backups**: User-configured destination with optional AES-256-CBC encryption
+- **Cloud credentials**: `~/Library/Application Support/FlutterPulse/.cloud_credentials.json` (`chmod 600`, excluded from backups)
+- **Backups**: Local/Drive snapshots + Cloudflare R2 / Backblaze B2 / GitHub Private Vault with AES-256-CBC PBKDF2 encryption
 
 ## 🤝 Contributing
 

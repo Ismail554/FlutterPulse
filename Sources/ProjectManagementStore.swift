@@ -10,6 +10,17 @@ final class ProjectManagementStore: ObservableObject {
     @Published var statusMessage: String = ""
     @Published var isBusy = false
 
+    // Live Project Context (Git + Local Assets)
+    @Published var gitStatus = GitRepoStatus()
+    @Published var localAssetFolders: [LocalAssetFolder] = []
+
+    // Cloud Backup State
+    @Published var cloudCredentials = CloudBackupCredentials()
+    @Published var cloudStatusMessage: String = ""
+    @Published var cloudIsBusy = false
+    @Published var remoteCloudBackups: [RemoteCloudObject] = []
+    @Published var detectedGitHubUser: String = ""
+
     private let storeURL: URL
 
     init() {
@@ -17,7 +28,9 @@ final class ProjectManagementStore: ObservableObject {
             .appendingPathComponent("Library/Application Support/FlutterPulse", isDirectory: true)
         try? FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
         self.storeURL = appSupport.appendingPathComponent("pm_store.json")
+        self.cloudCredentials = CloudBackupService.loadCredentials()
         load()
+        detectGitHubAccount()
     }
 
     func load() {
@@ -503,6 +516,639 @@ final class ProjectManagementStore: ObservableObject {
             return .success(restored)
         } catch {
             return .failure(error)
+        }
+    }
+
+    // MARK: - Resource Links
+
+    func links(for projectPath: String) -> [ProjectLinkItem] {
+        data.resourceLinks
+            .filter { $0.projectPath == projectPath }
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    func addResourceLink(_ item: ProjectLinkItem) {
+        data.resourceLinks.insert(item, at: 0)
+        save()
+    }
+
+    func deleteResourceLink(_ id: UUID) {
+        data.resourceLinks.removeAll { $0.id == id }
+        save()
+    }
+
+    // MARK: - Asset Links
+
+    func assets(for projectPath: String) -> [ProjectAssetLink] {
+        data.assetLinks
+            .filter { $0.projectPath == projectPath }
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    func addAssetLink(_ item: ProjectAssetLink) {
+        data.assetLinks.insert(item, at: 0)
+        save()
+    }
+
+    func deleteAssetLink(_ id: UUID) {
+        data.assetLinks.removeAll { $0.id == id }
+        save()
+    }
+
+    // MARK: - R&D Hub
+
+    func rndEntries(for projectPath: String) -> [RnDEntry] {
+        data.rndEntries
+            .filter { $0.projectPath == projectPath }
+            .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    func addRnDEntry(_ entry: RnDEntry) {
+        data.rndEntries.insert(entry, at: 0)
+        save()
+    }
+
+    func updateRnDEntry(_ entry: RnDEntry) {
+        guard let idx = data.rndEntries.firstIndex(where: { $0.id == entry.id }) else { return }
+        var updated = entry
+        updated.updatedAt = Date()
+        data.rndEntries[idx] = updated
+        save()
+    }
+
+    func updateRnDStatus(_ id: UUID, status: RnDStatus) {
+        guard let idx = data.rndEntries.firstIndex(where: { $0.id == id }) else { return }
+        data.rndEntries[idx].status = status
+        data.rndEntries[idx].updatedAt = Date()
+        save()
+    }
+
+    func deleteRnDEntry(_ id: UUID) {
+        data.rndEntries.removeAll { $0.id == id }
+        save()
+    }
+
+    func convertRnDToTask(_ entry: RnDEntry) {
+        var noteParts: [String] = ["[R&D: \(entry.topic)]"]
+        if !entry.decision.isEmpty { noteParts.append("Decision: \(entry.decision)") }
+        if !entry.findings.isEmpty { noteParts.append("Findings: \(entry.findings)") }
+        let task = PMTask(
+            projectPath: entry.projectPath,
+            title: "Implement: \(entry.title)",
+            notes: noteParts.joined(separator: " | "),
+            status: .pending,
+            priority: .medium,
+            category: "R&D"
+        )
+        addTask(task)
+        statusMessage = "Created Pending task from R&D: \(entry.title)"
+    }
+
+    func markdown(for entry: RnDEntry) -> String {
+        var lines: [String] = [
+            "# R&D: \(entry.title)",
+            "",
+            "- **Topic**: \(entry.topic)",
+            "- **Status**: \(entry.status.rawValue)",
+            "- **Updated**: \(entry.updatedAt.formatted(date: .abbreviated, time: .shortened))",
+            ""
+        ]
+        if !entry.hypothesis.isEmpty {
+            lines += ["## Hypothesis / Problem", entry.hypothesis, ""]
+        }
+        if !entry.findings.isEmpty {
+            lines += ["## Findings & Benchmarks", entry.findings, ""]
+        }
+        if !entry.decision.isEmpty {
+            lines += ["## Decision", entry.decision, ""]
+        }
+        if !entry.referenceLinks.isEmpty {
+            lines.append("## Reference Links")
+            for link in entry.referenceLinks {
+                lines.append("- \(link)")
+            }
+            lines.append("")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    // MARK: - Meeting Notes
+
+    func meetings(for projectPath: String) -> [MeetingNote] {
+        data.meetingNotes
+            .filter { $0.projectPath == projectPath }
+            .sorted { $0.date > $1.date }
+    }
+
+    func addMeetingNote(_ note: MeetingNote) {
+        data.meetingNotes.insert(note, at: 0)
+        save()
+    }
+
+    func updateMeetingNote(_ note: MeetingNote) {
+        guard let idx = data.meetingNotes.firstIndex(where: { $0.id == note.id }) else { return }
+        data.meetingNotes[idx] = note
+        save()
+    }
+
+    func deleteMeetingNote(_ id: UUID) {
+        data.meetingNotes.removeAll { $0.id == id }
+        save()
+    }
+
+    func convertActionItemToTask(meetingID: UUID, itemID: UUID) {
+        guard let mIdx = data.meetingNotes.firstIndex(where: { $0.id == meetingID }),
+              let iIdx = data.meetingNotes[mIdx].actionItems.firstIndex(where: { $0.id == itemID }) else { return }
+        let meeting = data.meetingNotes[mIdx]
+        let item = meeting.actionItems[iIdx]
+        var notes = "From meeting: \(meeting.title) (\(meeting.date.formatted(date: .abbreviated, time: .omitted)))"
+        if !item.owner.isEmpty {
+            notes += " · Owner: \(item.owner)"
+        }
+        let task = PMTask(
+            projectPath: meeting.projectPath,
+            title: item.title,
+            notes: notes,
+            status: .pending,
+            priority: .medium,
+            category: "Meeting"
+        )
+        addTask(task)
+        data.meetingNotes[mIdx].actionItems[iIdx].convertedToTask = true
+        save()
+        statusMessage = "Converted action item to Pending task: \(item.title)"
+    }
+
+    func markdown(for meeting: MeetingNote) -> String {
+        var lines: [String] = [
+            "# \(meeting.meetingType.rawValue): \(meeting.title)",
+            "",
+            "- **Date**: \(meeting.date.formatted(date: .abbreviated, time: .shortened))",
+        ]
+        if !meeting.attendees.isEmpty {
+            lines.append("- **Attendees**: \(meeting.attendees)")
+        }
+        lines.append("")
+        if !meeting.notes.isEmpty {
+            lines += ["## Discussion Notes", meeting.notes, ""]
+        }
+        if !meeting.decisions.isEmpty {
+            lines += ["## Key Decisions", meeting.decisions, ""]
+        }
+        if !meeting.actionItems.isEmpty {
+            lines.append("## Action Items")
+            for item in meeting.actionItems {
+                let mark = item.convertedToTask ? "x" : " "
+                let owner = item.owner.isEmpty ? "" : " (@\(item.owner))"
+                lines.append("- [\(mark)] \(item.title)\(owner)")
+            }
+            lines.append("")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    func exportMarkdownToFile(markdown: String, suggestedName: String, projectPath: String) {
+        let panel = NSSavePanel()
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = suggestedName.hasSuffix(".md") ? suggestedName : "\(suggestedName).md"
+        if !projectPath.isEmpty {
+            let docsURL = URL(fileURLWithPath: projectPath).appendingPathComponent("docs", isDirectory: true)
+            if FileManager.default.fileExists(atPath: docsURL.path) {
+                panel.directoryURL = docsURL
+            } else {
+                panel.directoryURL = URL(fileURLWithPath: projectPath)
+            }
+        }
+        if panel.runModal() == .OK, let dest = panel.url {
+            do {
+                try markdown.write(to: dest, atomically: true, encoding: .utf8)
+                statusMessage = "Exported Markdown to \(dest.lastPathComponent)"
+            } catch {
+                statusMessage = "Export failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    // MARK: - Live Project Context (Git Inspector & Local Assets Scanner)
+
+    func refreshProjectContext(for projectPath: String) {
+        guard !projectPath.isEmpty else {
+            gitStatus = GitRepoStatus()
+            localAssetFolders = []
+            return
+        }
+        Task.detached(priority: .utility) {
+            let git = Self.inspectGitRepo(projectPath: projectPath)
+            let assets = Self.scanLocalAssets(projectPath: projectPath)
+            await MainActor.run { [weak self] in
+                self?.gitStatus = git
+                self?.localAssetFolders = assets
+            }
+        }
+    }
+
+    func gitFetch(for projectPath: String) {
+        guard !projectPath.isEmpty else { return }
+        isBusy = true
+        Task.detached(priority: .userInitiated) {
+            let out = Self.runGit(projectPath: projectPath, args: ["fetch", "--prune"])
+            let git = Self.inspectGitRepo(projectPath: projectPath)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.isBusy = false
+                self.gitStatus = git
+                self.statusMessage = out.code == 0 ? "Fetched latest remote Git state." : "git fetch failed: \(out.err.prefix(120))"
+            }
+        }
+    }
+
+    nonisolated private static func inspectGitRepo(projectPath: String) -> GitRepoStatus {
+        let check = runGit(projectPath: projectPath, args: ["rev-parse", "--is-inside-work-tree"])
+        guard check.code == 0, check.out.trimmingCharacters(in: .whitespacesAndNewlines) == "true" else {
+            return GitRepoStatus()
+        }
+
+        let remote = runGit(projectPath: projectPath, args: ["remote", "get-url", "origin"]).out.trimmingCharacters(in: .whitespacesAndNewlines)
+        let branch = runGit(projectPath: projectPath, args: ["branch", "--show-current"]).out.trimmingCharacters(in: .whitespacesAndNewlines)
+        let porcelain = runGit(projectPath: projectPath, args: ["status", "--porcelain"]).out
+        let dirtyCount = porcelain.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
+        let lastCommit = runGit(projectPath: projectPath, args: ["log", "-1", "--oneline"]).out.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var aheadBehind = ""
+        let ab = runGit(projectPath: projectPath, args: ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"])
+        if ab.code == 0 {
+            let parts = ab.out.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: { $0.isWhitespace })
+            if parts.count == 2 {
+                aheadBehind = "↑\(parts[0]) ↓\(parts[1])"
+            }
+        }
+
+        return GitRepoStatus(
+            isGitRepo: true,
+            remoteURL: remote,
+            browserURL: normalizeGitBrowserURL(remote),
+            currentBranch: branch.isEmpty ? "HEAD (detached)" : branch,
+            dirtyCount: dirtyCount,
+            lastCommitSummary: lastCommit,
+            aheadBehind: aheadBehind
+        )
+    }
+
+    nonisolated static func normalizeGitBrowserURL(_ remote: String) -> String {
+        var s = remote.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "" }
+        if s.hasPrefix("git@") {
+            // git@github.com:user/repo.git -> https://github.com/user/repo
+            s = s.replacingOccurrences(of: "git@", with: "https://")
+            if let colonRange = s.range(of: ":", range: s.index(s.startIndex, offsetBy: 8)..<s.endIndex) {
+                s.replaceSubrange(colonRange, with: "/")
+            }
+        } else if s.hasPrefix("ssh://git@") {
+            s = s.replacingOccurrences(of: "ssh://git@", with: "https://")
+        }
+        if s.hasSuffix(".git") {
+            s = String(s.dropLast(4))
+        }
+        return s.hasPrefix("http://") || s.hasPrefix("https://") ? s : ""
+    }
+
+    nonisolated private static func runGit(projectPath: String, args: [String]) -> (code: Int32, out: String, err: String) {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        proc.arguments = ["-C", projectPath] + args
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+        do {
+            try proc.run()
+            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            return (
+                proc.terminationStatus,
+                String(data: outData, encoding: .utf8) ?? "",
+                String(data: errData, encoding: .utf8) ?? ""
+            )
+        } catch {
+            return (-1, "", error.localizedDescription)
+        }
+    }
+
+    nonisolated private static func scanLocalAssets(projectPath: String) -> [LocalAssetFolder] {
+        let fm = FileManager.default
+        let root = URL(fileURLWithPath: projectPath)
+        let candidates = [
+            "assets",
+            "images",
+            "fonts",
+            "icons",
+            "animations",
+            "Resources",
+            "ios/Runner/Assets.xcassets",
+            "macos/Runner/Assets.xcassets",
+            "web/icons"
+        ]
+        var found: [LocalAssetFolder] = []
+        for rel in candidates {
+            let dirURL = root.appendingPathComponent(rel, isDirectory: true)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: dirURL.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            var fileCount = 0
+            var totalBytes: Int64 = 0
+            if let enumerator = fm.enumerator(at: dirURL, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey], options: [.skipsHiddenFiles]) {
+                for case let url as URL in enumerator {
+                    let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                    if vals?.isRegularFile == true {
+                        fileCount += 1
+                        totalBytes += Int64(vals?.fileSize ?? 0)
+                    }
+                }
+            }
+            found.append(LocalAssetFolder(
+                relativePath: rel,
+                absolutePath: dirURL.path,
+                fileCount: fileCount,
+                sizeBytes: totalBytes
+            ))
+        }
+        return found
+    }
+
+    // MARK: - Free Cloud Hosting & Backup (Cloudflare R2 / Backblaze B2 / S3 / GitHub Private Vault)
+
+    func saveCloudSettings(config: CloudBackupConfig, credentials: CloudBackupCredentials) {
+        data.cloudConfig = config
+        cloudCredentials = credentials
+        save()
+        CloudBackupService.saveCredentials(credentials)
+        cloudStatusMessage = "Saved \(config.provider.shortName) backup settings."
+    }
+
+    func detectGitHubAccount() {
+        Task.detached(priority: .utility) {
+            let user = CloudBackupService.detectGitHubUser() ?? ""
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.detectedGitHubUser = user
+                if !user.isEmpty && self.data.cloudConfig.githubRepo.isEmpty {
+                    self.data.cloudConfig.githubRepo = "\(user)/flutterpulse-backup-vault"
+                    self.save()
+                }
+            }
+        }
+    }
+
+    func ensureGitHubPrivateVault() {
+        let repo = data.cloudConfig.githubRepo
+        cloudIsBusy = true
+        cloudStatusMessage = "Checking / creating private GitHub vault..."
+        Task.detached(priority: .userInitiated) {
+            do {
+                let msg = try CloudBackupService.ensureGitHubPrivateVault(repoFullName: repo)
+                await MainActor.run { [weak self] in
+                    self?.cloudIsBusy = false
+                    self?.cloudStatusMessage = msg
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.cloudIsBusy = false
+                    self?.cloudStatusMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func testCloudConnection() {
+        let config = data.cloudConfig
+        let creds = cloudCredentials
+        cloudIsBusy = true
+        cloudStatusMessage = "Testing connection to \(config.provider.shortName)..."
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                if config.provider == .githubPrivate {
+                    let msg = try CloudBackupService.ensureGitHubPrivateVault(repoFullName: config.githubRepo)
+                    let items = try CloudBackupService.listGitHubVaultBackups(
+                        repoFullName: config.githubRepo,
+                        branch: config.githubBranch,
+                        prefix: config.keyPrefix
+                    )
+                    await MainActor.run { [weak self] in
+                        self?.cloudIsBusy = false
+                        self?.remoteCloudBackups = items
+                        self?.cloudStatusMessage = "\(msg) (\(items.count) backup(s) stored)"
+                    }
+                } else {
+                    let msg = try await CloudBackupService.testS3Connection(config: config, creds: creds)
+                    let items = try await CloudBackupService.listS3Objects(config: config, creds: creds)
+                    await MainActor.run { [weak self] in
+                        self?.cloudIsBusy = false
+                        self?.remoteCloudBackups = items
+                        self?.cloudStatusMessage = msg
+                    }
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.cloudIsBusy = false
+                    self?.cloudStatusMessage = "Connection failed: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    func refreshCloudBackupsList() {
+        let config = data.cloudConfig
+        let creds = cloudCredentials
+        cloudIsBusy = true
+        Task.detached(priority: .userInitiated) {
+            do {
+                let items: [RemoteCloudObject]
+                if config.provider == .githubPrivate {
+                    items = try CloudBackupService.listGitHubVaultBackups(
+                        repoFullName: config.githubRepo,
+                        branch: config.githubBranch,
+                        prefix: config.keyPrefix
+                    )
+                } else {
+                    items = try await CloudBackupService.listS3Objects(config: config, creds: creds)
+                }
+                await MainActor.run { [weak self] in
+                    self?.cloudIsBusy = false
+                    self?.remoteCloudBackups = items
+                    self?.cloudStatusMessage = "Loaded \(items.count) remote backup(s) from \(config.provider.shortName)."
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.cloudIsBusy = false
+                    self?.cloudStatusMessage = "List failed: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    func backupToCloud(projectPath: String, password: String?) {
+        let config = data.cloudConfig
+        let creds = cloudCredentials
+        let secrets = scannedSecrets
+        let storeFile = storeURL
+        let projectName = projectPath.isEmpty ? "workspace" : URL(fileURLWithPath: projectPath).lastPathComponent
+        let cleanPassword = (password?.isEmpty == false) ? password : nil
+
+        // Enforce encryption on GitHub Vault so sensitive secrets are never stored in plaintext
+        if config.provider == .githubPrivate && cleanPassword == nil {
+            cloudStatusMessage = "Encryption password is required for GitHub Private Vault backups."
+            return
+        }
+
+        // Persist latest workspace data before bundling
+        save()
+
+        cloudIsBusy = true
+        cloudStatusMessage = "Packaging & uploading backup to \(config.provider.shortName)..."
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                let bundle = try CloudBackupService.createBackupBundle(
+                    projectPath: projectPath,
+                    projectName: projectName,
+                    secrets: secrets,
+                    storeFileURL: storeFile,
+                    includeSecrets: config.includeProjectSecrets,
+                    includeWorkspace: config.includeWorkspaceData,
+                    password: cleanPassword
+                )
+                defer { try? FileManager.default.removeItem(at: bundle.tempDir) }
+
+                let archiveData = try Data(contentsOf: bundle.archiveURL)
+                let df = DateFormatter()
+                df.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+                let stamp = df.string(from: Date())
+                let ext = bundle.encrypted ? "tar.gz.enc" : "tar.gz"
+                let prefix = config.keyPrefix.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+                let safeName = projectName.replacingOccurrences(of: " ", with: "_")
+                let remoteKey = prefix.isEmpty
+                    ? "\(safeName)/\(stamp).\(ext)"
+                    : "\(prefix)/\(safeName)/\(stamp).\(ext)"
+
+                let targetLabel: String
+                if config.provider == .githubPrivate {
+                    try CloudBackupService.uploadToGitHubVault(
+                        repoFullName: config.githubRepo,
+                        branch: config.githubBranch,
+                        remotePath: remoteKey,
+                        data: archiveData,
+                        commitMessage: "FlutterPulse encrypted backup: \(projectName) (\(stamp))"
+                    )
+                    targetLabel = config.githubRepo
+                } else {
+                    try await CloudBackupService.uploadToS3(
+                        config: config,
+                        creds: creds,
+                        objectKey: remoteKey,
+                        data: archiveData
+                    )
+                    targetLabel = config.bucketName
+                }
+
+                let record = CloudBackupRecord(
+                    provider: config.provider,
+                    projectPath: projectPath,
+                    projectName: projectName,
+                    remoteKey: remoteKey,
+                    bucketOrRepo: targetLabel,
+                    fileCount: bundle.fileCount,
+                    totalBytes: Int64(archiveData.count),
+                    encrypted: bundle.encrypted,
+                    includesWorkspace: config.includeWorkspaceData
+                )
+
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.cloudIsBusy = false
+                    self.data.cloudBackupRecords.insert(record, at: 0)
+                    if self.data.cloudBackupRecords.count > 40 {
+                        self.data.cloudBackupRecords.removeLast(self.data.cloudBackupRecords.count - 40)
+                    }
+                    self.save()
+                    self.cloudStatusMessage = "Uploaded \(record.fileCount) item(s) to \(config.provider.shortName): \(remoteKey)"
+                    self.refreshCloudBackupsList()
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.cloudIsBusy = false
+                    self?.cloudStatusMessage = "Cloud backup failed: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    func restoreFromCloud(
+        object: RemoteCloudObject,
+        targetProjectPath: String,
+        password: String?,
+        restoreWorkspace: Bool
+    ) {
+        let config = data.cloudConfig
+        let creds = cloudCredentials
+        let storeFile = storeURL
+        let cleanPassword = (password?.isEmpty == false) ? password : nil
+        let isEncrypted = object.key.hasSuffix(".enc")
+
+        cloudIsBusy = true
+        cloudStatusMessage = "Downloading \(object.key) from \(object.provider.shortName)..."
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                let archiveData: Data
+                if object.provider == .githubPrivate {
+                    archiveData = try CloudBackupService.downloadFromGitHubVault(
+                        repoFullName: object.bucketOrRepo,
+                        branch: config.githubBranch,
+                        remotePath: object.key
+                    )
+                } else {
+                    archiveData = try await CloudBackupService.downloadFromS3(
+                        config: config,
+                        creds: creds,
+                        objectKey: object.key
+                    )
+                }
+
+                let summary = try CloudBackupService.restoreBackupBundle(
+                    archiveData: archiveData,
+                    isEncrypted: isEncrypted,
+                    password: cleanPassword,
+                    targetProjectPath: targetProjectPath,
+                    storeFileURL: storeFile,
+                    restoreWorkspace: restoreWorkspace
+                )
+
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.cloudIsBusy = false
+                    if summary.restoredWorkspace {
+                        self.load()
+                    }
+                    if !targetProjectPath.isEmpty {
+                        self.scanSecrets(for: targetProjectPath)
+                    }
+                    var parts: [String] = []
+                    if summary.restoredSecretCount > 0 {
+                        parts.append("\(summary.restoredSecretCount) secret file(s)")
+                    }
+                    if summary.restoredWorkspace {
+                        parts.append("PM workspace data")
+                    }
+                    let summaryText = parts.isEmpty ? "backup archive" : parts.joined(separator: " + ")
+                    self.cloudStatusMessage = "Restored \(summaryText) from \(object.provider.shortName)."
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.cloudIsBusy = false
+                    self?.cloudStatusMessage = "Cloud restore failed: \(error.localizedDescription)"
+                }
+            }
         }
     }
 }
