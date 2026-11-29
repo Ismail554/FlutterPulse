@@ -137,6 +137,51 @@ struct DashboardView: View {
                     )
                 }
 
+                // Daily-Driver Flutter Workflow Bar
+                GroupBox("Daily-Driver Flutter Routines") {
+                    HStack(spacing: 10) {
+                        Button {
+                            optimizer.startFlutterSession(projectPath: selectedProjectPath, monitor: monitor, pmStore: pmStore)
+                        } label: {
+                            Label("Start Dev Session", systemImage: "play.circle.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(optimizer.isBusy)
+
+                        Button {
+                            optimizer.endOfDayWrapUp(monitor: monitor)
+                        } label: {
+                            Label("End-of-Day Wrap-Up", systemImage: "moon.stars.fill")
+                        }
+                        .disabled(optimizer.isBusy)
+
+                        Spacer()
+
+                        if !selectedProjectPath.isEmpty && !pmStore.hasLoggedToday(for: selectedProjectPath) {
+                            Button {
+                                selectedTab = .projectManager
+                            } label: {
+                                Label("Daily Log Pending", systemImage: "book.badge.plus")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .tint(.orange)
+                            .controlSize(.small)
+                        }
+
+                        if pmStore.needsPortfolioSyncReminder {
+                            Button {
+                                selectedTab = .projectManager
+                            } label: {
+                                Label("Cloud Sync Due", systemImage: "icloud.and.arrow.up")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .tint(.blue)
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(6)
+                }
+
                 // Memory Breakdown
                 GroupBox("Memory Breakdown") {
                     VStack(alignment: .leading, spacing: 10) {
@@ -657,6 +702,40 @@ struct DashboardView: View {
                             Text("Server notice: \(webAdmin.lastError)")
                                 .font(.caption)
                                 .foregroundStyle(.orange)
+                        }
+
+                        Divider()
+
+                        HStack(spacing: 10) {
+                            Image(systemName: webAdmin.authToken.isEmpty ? "lock.open" : "lock.fill")
+                                .foregroundStyle(webAdmin.authToken.isEmpty ? Color.secondary : Color.green)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(webAdmin.authToken.isEmpty ? "Remote Auth Token: Off (Localhost open)" : "Remote Auth Token Active (Required for Cloudflare Tunnel / Pages)")
+                                    .font(.caption.weight(.medium))
+                                Text("Host Resources/WebAdmin free on Cloudflare Pages & connect securely via `cloudflared tunnel --url \(webAdmin.urlString)`")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if webAdmin.authToken.isEmpty {
+                                Button("Generate Auth Token") {
+                                    webAdmin.generateAuthToken()
+                                }
+                                .controlSize(.small)
+                            } else {
+                                Button("Copy Token") {
+                                    copyToClipboard(webAdmin.authToken)
+                                }
+                                .controlSize(.small)
+                                Button("Clear Token") {
+                                    webAdmin.setAuthToken("")
+                                }
+                                .controlSize(.small)
+                            }
+                            Button("Copy Tunnel Cmd") {
+                                copyToClipboard("cloudflared tunnel --url \(webAdmin.urlString)")
+                            }
+                            .controlSize(.small)
                         }
                     }
                     .padding(6)

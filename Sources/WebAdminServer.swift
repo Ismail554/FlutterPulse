@@ -9,6 +9,7 @@ final class WebAdminServer: ObservableObject {
     @Published var isRunning = false
     @Published var port: UInt16 = 4890
     @Published var lastError = ""
+    @Published var authToken: String = UserDefaults.standard.string(forKey: "webAdminAuthToken") ?? ""
 
     var urlString: String { "http://127.0.0.1:\(port)" }
 
@@ -25,7 +26,19 @@ final class WebAdminServer: ObservableObject {
         self.pmStore = pmStore
     }
 
-    func start(port: UInt16 = 4890) {
+    func setAuthToken(_ token: String) {
+        let clean = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        authToken = clean
+        UserDefaults.standard.set(clean, forKey: "webAdminAuthToken")
+    }
+
+    func generateAuthToken() {
+        let chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+        let token = String((0..<24).compactMap { _ in chars.randomElement() })
+        setAuthToken(token)
+    }
+
+    func start(port: UInt16 = 4890, attemptFallback: Bool = true) {
         stop()
         self.port = port
         self.lastError = ""
@@ -49,7 +62,12 @@ final class WebAdminServer: ObservableObject {
                         self.lastError = ""
                     case .failed(let err):
                         self.isRunning = false
-                        self.lastError = err.localizedDescription
+                        // Automatic port fallback (4890..4899) if port is busy
+                        if attemptFallback && port < 4899 {
+                            self.start(port: port + 1, attemptFallback: true)
+                        } else {
+                            self.lastError = err.localizedDescription
+                        }
                     case .cancelled:
                         self.isRunning = false
                     default:
@@ -64,7 +82,11 @@ final class WebAdminServer: ObservableObject {
             self.listener = listener
         } catch {
             self.isRunning = false
-            self.lastError = error.localizedDescription
+            if attemptFallback && port < 4899 {
+                start(port: port + 1, attemptFallback: true)
+            } else {
+                self.lastError = error.localizedDescription
+            }
         }
     }
 
@@ -140,7 +162,7 @@ final class WebAdminServer: ObservableObject {
             "Content-Length: \(body.count)",
             "Access-Control-Allow-Origin: *",
             "Access-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS",
-            "Access-Control-Allow-Headers: Content-Type",
+            "Access-Control-Allow-Headers: Content-Type, X-FlutterPulse-Token",
             "Cache-Control: no-store",
             "Connection: close"
         ]
@@ -160,6 +182,7 @@ final class WebAdminServer: ObservableObject {
         let method: String
         let path: String
         let query: [String: String]
+        let headers: [String: String]
         let body: Data
     }
 
@@ -192,7 +215,15 @@ final class WebAdminServer: ObservableObject {
         for item in comps?.queryItems ?? [] {
             query[item.name] = item.value ?? ""
         }
-        return HTTPRequest(method: method, path: path, query: query, body: body)
+        var headers: [String: String] = [:]
+        for line in headerStr.split(separator: "\r\n").dropFirst() {
+            if let colon = line.firstIndex(of: ":") {
+                let k = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                let v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                headers[k] = v
+            }
+        }
+        return HTTPRequest(method: method, path: path, query: query, headers: headers, body: body)
     }
 
     // MARK: - Router
@@ -207,9 +238,17 @@ final class WebAdminServer: ObservableObject {
             return serveIndexHTML()
         }
 
+        // Optional Token Auth Guard for remote Cloudflare Tunnel / Cloudflare Pages usage
+        if !authToken.isEmpty && request.path.hasPrefix("/api/") && request.path != "/api/health" {
+            let provided = request.headers["x-flutterpulse-token"] ?? request.query["token"] ?? ""
+            if provided != authToken {
+                return jsonResponse(["error": "Unauthorized: invalid or missing X-FlutterPulse-Token"], status: "401 Unauthorized")
+            }
+        }
+
         switch (request.method, request.path) {
         case ("GET", "/api/health"):
-            return jsonResponse(["ok": true, "app": "FlutterPulse", "port": Int(port)])
+            return jsonResponse(["ok": true, "app": "FlutterPulse", "port": Int(port), "authRequired": !authToken.isEmpty])
 
         case ("GET", "/api/overview"):
             return handleOverview()
@@ -285,6 +324,8 @@ final class WebAdminServer: ObservableObject {
             return handleSecretsRescan(body: request.body)
         case ("POST", "/api/pm/secrets/gitignore"):
             return handleSecretsGitIgnore(body: request.body)
+        case ("POST", "/api/pm/pubspec/bump"):
+            return handlePubspecBump(body: request.body)
 
         // Cloud Hosting & Backup
         case ("POST", "/api/pm/cloud/config"):
@@ -637,6 +678,19 @@ final class WebAdminServer: ObservableObject {
                 "lastCommitSummary": git.lastCommitSummary,
                 "aheadBehind": git.aheadBehind
             ],
+            "pubspec": [
+                "exists": pmStore.pubspec.exists,
+                "packageName": pmStore.pubspec.packageName,
+                "version": pmStore.pubspec.version,
+                "sdkConstraint": pmStore.pubspec.sdkConstraint,
+                "dependencyCount": pmStore.pubspec.dependencyCount,
+                "devDependencyCount": pmStore.pubspec.devDependencyCount,
+                "usesBuildRunner": pmStore.pubspec.usesBuildRunner
+            ],
+            "dailyDriver": [
+                "loggedToday": pmStore.hasLoggedToday(for: projPath),
+                "needsPortfolioSyncReminder": pmStore.needsPortfolioSyncReminder
+            ],
             "tasks": tasks,
             "dailyLogs": logs,
             "rndEntries": rnd,
@@ -691,6 +745,11 @@ final class WebAdminServer: ObservableObject {
         }
         switch action {
         case "smart": optimizer.smartOptimizeRAM(monitor: monitor)
+        case "start_session":
+            if let pmStore {
+                optimizer.startFlutterSession(projectPath: activeProjectPath(), monitor: monitor, pmStore: pmStore)
+            }
+        case "end_of_day": optimizer.endOfDayWrapUp(monitor: monitor)
         case "simulators": optimizer.shutdownSimulators(monitor: monitor)
         case "android_gradle": optimizer.stopAndroidAndGradle(monitor: monitor)
         case "all_emulators": optimizer.shutdownAllEmulators(monitor: monitor)
@@ -929,6 +988,14 @@ final class WebAdminServer: ObservableObject {
         let obj = decodeJSON(body)
         let proj = (obj?["projectPath"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? activeProjectPath()
         pmStore?.addMissingGitIgnoreRules(for: proj)
+        return jsonResponse(["ok": true])
+    }
+
+    private func handlePubspecBump(body: Data) -> HTTPResponse {
+        let obj = decodeJSON(body)
+        let proj = (obj?["projectPath"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? activeProjectPath()
+        let mode = obj?["mode"] as? String ?? "build"
+        pmStore?.bumpPubspecVersion(for: proj, mode: mode)
         return jsonResponse(["ok": true])
     }
 

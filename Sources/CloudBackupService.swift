@@ -516,13 +516,10 @@ enum CloudBackupService {
             body: data,
             contentType: "application/octet-stream"
         )
-        let (respData, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse else {
-            throw makeError("Invalid HTTP response from \(config.provider.shortName).")
-        }
+        let (respData, http) = try await performS3RequestWithRetry(req)
         guard (200...299).contains(http.statusCode) else {
-            let bodyStr = String(data: respData, encoding: .utf8) ?? ""
-            throw makeError("\(config.provider.shortName) upload failed (HTTP \(http.statusCode)): \(bodyStr.prefix(240))")
+            let detail = extractS3ErrorMessage(from: respData)
+            throw makeError("\(config.provider.shortName) upload failed (HTTP \(http.statusCode)): \(detail)")
         }
     }
 
@@ -544,13 +541,10 @@ enum CloudBackupService {
             body: Data(),
             contentType: nil
         )
-        let (respData, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse else {
-            throw makeError("Invalid HTTP response from \(config.provider.shortName).")
-        }
+        let (respData, http) = try await performS3RequestWithRetry(req)
         guard (200...299).contains(http.statusCode) else {
-            let bodyStr = String(data: respData, encoding: .utf8) ?? ""
-            throw makeError("\(config.provider.shortName) list failed (HTTP \(http.statusCode)): \(bodyStr.prefix(240))")
+            let detail = extractS3ErrorMessage(from: respData)
+            throw makeError("\(config.provider.shortName) list failed (HTTP \(http.statusCode)): \(detail)")
         }
         return parseS3ListXML(data: respData, provider: config.provider, bucket: config.bucketName)
     }
@@ -569,12 +563,53 @@ enum CloudBackupService {
             body: Data(),
             contentType: nil
         )
-        let (respData, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
-            throw makeError("\(config.provider.shortName) download failed (HTTP \(code)).")
+        let (respData, http) = try await performS3RequestWithRetry(req)
+        guard (200...299).contains(http.statusCode) else {
+            let detail = extractS3ErrorMessage(from: respData)
+            throw makeError("\(config.provider.shortName) download failed (HTTP \(http.statusCode)): \(detail)")
         }
         return respData
+    }
+
+    nonisolated private static func performS3RequestWithRetry(_ request: URLRequest, maxAttempts: Int = 3) async throws -> (Data, HTTPURLResponse) {
+        var lastError: Error?
+        for attempt in 1...maxAttempts {
+            do {
+                let (data, resp) = try await URLSession.shared.data(for: request)
+                guard let http = resp as? HTTPURLResponse else {
+                    throw makeError("Invalid HTTP response from S3 endpoint.")
+                }
+                if (500...599).contains(http.statusCode) && attempt < maxAttempts {
+                    try? await Task.sleep(nanoseconds: UInt64(attempt) * 600_000_000)
+                    continue
+                }
+                return (data, http)
+            } catch {
+                lastError = error
+                if attempt < maxAttempts {
+                    try? await Task.sleep(nanoseconds: UInt64(attempt) * 600_000_000)
+                    continue
+                }
+            }
+        }
+        throw lastError ?? makeError("S3 network request failed after retries.")
+    }
+
+    nonisolated static func extractS3ErrorMessage(from data: Data) -> String {
+        guard let raw = String(data: data, encoding: .utf8), !raw.isEmpty else {
+            return "Empty response body"
+        }
+        func tag(_ name: String) -> String? {
+            guard let start = raw.range(of: "<\(name)>"),
+                  let end = raw.range(of: "</\(name)>", range: start.upperBound..<raw.endIndex) else { return nil }
+            return String(raw[start.upperBound..<end.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let code = tag("Code")
+        let msg = tag("Message")
+        if let code, let msg { return "\(code) — \(msg)" }
+        if let msg { return msg }
+        if let code { return code }
+        return String(raw.prefix(220))
     }
 
     nonisolated static func buildSignedS3Request(
@@ -734,6 +769,10 @@ enum CloudBackupService {
     ) throws {
         guard let gh = ghExecutablePath() else {
             throw makeError("GitHub CLI (`gh`) not found.")
+        }
+        // Guard GitHub Contents API payload limit (~45 MB raw -> ~60 MB base64)
+        if data.count > 45 * 1024 * 1024 {
+            throw makeError("Archive is \(ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)), exceeding GitHub Contents API limit. Use Cloudflare R2 (10 GB Free) for large archives.")
         }
         let cleanRepo = repoFullName.trimmingCharacters(in: .whitespacesAndNewlines)
         // Safety check: confirm repository is private before uploading any backup

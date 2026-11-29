@@ -347,13 +347,27 @@ struct CloudBackupConfig: Codable, Hashable, Sendable {
     var resolvedEndpointURL: String {
         switch provider {
         case .cloudflareR2:
-            let cleanID = accountID.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleanID.isEmpty {
-                return "https://\(cleanID).r2.cloudflarestorage.com"
+            var cleanID = accountID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleanID.isEmpty {
+                cleanID = customEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            return customEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanID.isEmpty else { return "" }
+            // Smart normalization if user pasted full R2 endpoint URL or domain into Account ID
+            if cleanID.hasPrefix("https://") || cleanID.hasPrefix("http://") {
+                if let u = URL(string: cleanID), let scheme = u.scheme, let host = u.host {
+                    return "\(scheme)://\(host)"
+                }
+                return cleanID.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            }
+            if cleanID.contains(".r2.cloudflarestorage.com") {
+                let host = cleanID.split(separator: "/").first.map(String.init) ?? cleanID
+                return "https://\(host)"
+            }
+            return "https://\(cleanID).r2.cloudflarestorage.com"
         case .backblazeB2, .customS3:
-            return customEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+            let ep = customEndpoint.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+            guard !ep.isEmpty else { return "" }
+            return (ep.hasPrefix("http://") || ep.hasPrefix("https://")) ? ep : "https://\(ep)"
         case .githubPrivate:
             return "https://api.github.com"
         }
@@ -386,6 +400,18 @@ struct RemoteCloudObject: Identifiable, Hashable, Sendable {
     var lastModified: String
     var provider: CloudBackupProvider
     var bucketOrRepo: String
+}
+
+struct PubspecInfo: Sendable, Equatable {
+    var exists: Bool = false
+    var packageName: String = ""
+    var version: String = ""
+    var sdkConstraint: String = ""
+    var dependencyCount: Int = 0
+    var devDependencyCount: Int = 0
+    var usesBuildRunner: Bool = false
+    var hasIosFolder: Bool = false
+    var hasAndroidFolder: Bool = false
 }
 
 // MARK: - Portable Project Portfolio (Multi-Device Active & Recent Management)

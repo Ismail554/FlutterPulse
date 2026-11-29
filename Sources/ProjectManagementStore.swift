@@ -10,9 +10,10 @@ final class ProjectManagementStore: ObservableObject {
     @Published var statusMessage: String = ""
     @Published var isBusy = false
 
-    // Live Project Context (Git + Local Assets)
+    // Live Project Context (Git + Local Assets + Flutter Pubspec)
     @Published var gitStatus = GitRepoStatus()
     @Published var localAssetFolders: [LocalAssetFolder] = []
+    @Published var pubspec = PubspecInfo()
 
     // Cloud Backup State
     @Published var cloudCredentials = CloudBackupCredentials()
@@ -41,12 +42,35 @@ final class ProjectManagementStore: ObservableObject {
         detectGitHubAccount()
     }
 
+    private var backupStoreURL: URL {
+        storeURL.deletingLastPathComponent().appendingPathComponent("pm_store.json.bak")
+    }
+
+    nonisolated static func normalizePath(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        var standardized = URL(fileURLWithPath: expanded).standardizedFileURL.path
+        while standardized.count > 1 && standardized.hasSuffix("/") {
+            standardized.removeLast()
+        }
+        return standardized
+    }
+
     func load() {
-        guard let raw = try? Data(contentsOf: storeURL) else { return }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        if let decoded = try? decoder.decode(PMStoreData.self, from: raw) {
+        if let raw = try? Data(contentsOf: storeURL),
+           let decoded = try? decoder.decode(PMStoreData.self, from: raw) {
             self.data = decoded
+            return
+        }
+        // Automatic corruption recovery from rolling .bak snapshot
+        if let bakRaw = try? Data(contentsOf: backupStoreURL),
+           let recovered = try? decoder.decode(PMStoreData.self, from: bakRaw) {
+            self.data = recovered
+            self.statusMessage = "Recovered PM workspace from automatic rolling backup."
+            save()
         }
     }
 
@@ -54,8 +78,78 @@ final class ProjectManagementStore: ObservableObject {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        if let encoded = try? encoder.encode(data) {
-            try? encoded.write(to: storeURL, options: .atomic)
+        guard let encoded = try? encoder.encode(data) else { return }
+        let fm = FileManager.default
+        if fm.fileExists(atPath: storeURL.path) {
+            try? fm.removeItem(at: backupStoreURL)
+            try? fm.copyItem(at: storeURL, to: backupStoreURL)
+        }
+        try? encoded.write(to: storeURL, options: .atomic)
+    }
+
+    // MARK: - Daily Driver Health Helpers
+
+    func hasLoggedToday(for projectPath: String) -> Bool {
+        let norm = Self.normalizePath(projectPath)
+        let cal = Calendar.current
+        return data.dailyLogs.contains {
+            Self.normalizePath($0.projectPath) == norm && cal.isDateInToday($0.date)
+        }
+    }
+
+    var needsPortfolioSyncReminder: Bool {
+        guard !data.managedProjects.isEmpty else { return false }
+        guard let last = data.lastPortfolioSyncAt else { return true }
+        return Date().timeIntervalSince(last) > 86_400
+    }
+
+    func bumpPubspecVersion(for projectPath: String, mode: String) {
+        let norm = Self.normalizePath(projectPath)
+        guard !norm.isEmpty else { return }
+        let pubURL = URL(fileURLWithPath: norm).appendingPathComponent("pubspec.yaml")
+        guard var content = try? String(contentsOf: pubURL, encoding: .utf8) else {
+            statusMessage = "No pubspec.yaml found in this project."
+            return
+        }
+        let lines = content.components(separatedBy: "\n")
+        var updatedLines: [String] = []
+        var newVersionStr: String? = nil
+
+        for line in lines {
+            if line.hasPrefix("version:") && newVersionStr == nil {
+                let raw = line.dropFirst("version:".count).trimmingCharacters(in: .whitespaces)
+                let plusParts = raw.split(separator: "+", maxSplits: 1)
+                let semver = String(plusParts[0])
+                let buildNum = plusParts.count > 1 ? (Int(plusParts[1]) ?? 1) : 1
+                var nums = semver.split(separator: ".").compactMap { Int($0) }
+                while nums.count < 3 { nums.append(0) }
+
+                let nextBuild = buildNum + 1
+                if mode == "patch" {
+                    nums[2] += 1
+                } else if mode == "minor" {
+                    nums[1] += 1
+                    nums[2] = 0
+                }
+                let nextVer = "\(nums[0]).\(nums[1]).\(nums[2])+\(nextBuild)"
+                newVersionStr = nextVer
+                updatedLines.append("version: \(nextVer)")
+            } else {
+                updatedLines.append(line)
+            }
+        }
+
+        guard let newVersionStr else {
+            statusMessage = "Could not find a `version:` line in pubspec.yaml."
+            return
+        }
+        content = updatedLines.joined(separator: "\n")
+        do {
+            try content.write(to: pubURL, atomically: true, encoding: .utf8)
+            statusMessage = "Bumped pubspec.yaml version to \(newVersionStr)."
+            refreshProjectContext(for: norm)
+        } catch {
+            statusMessage = "Failed to update pubspec.yaml: \(error.localizedDescription)"
         }
     }
 
@@ -740,19 +834,71 @@ final class ProjectManagementStore: ObservableObject {
     // MARK: - Live Project Context (Git Inspector & Local Assets Scanner)
 
     func refreshProjectContext(for projectPath: String) {
-        guard !projectPath.isEmpty else {
+        let norm = Self.normalizePath(projectPath)
+        guard !norm.isEmpty else {
             gitStatus = GitRepoStatus()
             localAssetFolders = []
+            pubspec = PubspecInfo()
             return
         }
         Task.detached(priority: .utility) {
-            let git = Self.inspectGitRepo(projectPath: projectPath)
-            let assets = Self.scanLocalAssets(projectPath: projectPath)
+            let git = Self.inspectGitRepo(projectPath: norm)
+            let assets = Self.scanLocalAssets(projectPath: norm)
+            let pub = Self.parsePubspec(projectPath: norm)
             await MainActor.run { [weak self] in
                 self?.gitStatus = git
                 self?.localAssetFolders = assets
+                self?.pubspec = pub
             }
         }
+    }
+
+    nonisolated static func parsePubspec(projectPath: String) -> PubspecInfo {
+        let fm = FileManager.default
+        let root = URL(fileURLWithPath: projectPath)
+        let pubURL = root.appendingPathComponent("pubspec.yaml")
+        guard let content = try? String(contentsOf: pubURL, encoding: .utf8) else {
+            return PubspecInfo()
+        }
+        var info = PubspecInfo(exists: true)
+        info.hasIosFolder = fm.fileExists(atPath: root.appendingPathComponent("ios").path)
+        info.hasAndroidFolder = fm.fileExists(atPath: root.appendingPathComponent("android").path)
+
+        var section = ""
+        for rawLine in content.components(separatedBy: "\n") {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            let indent = rawLine.prefix(while: { $0 == " " || $0 == "\t" }).count
+            if indent == 0 {
+                if trimmed.hasPrefix("name:") {
+                    info.packageName = trimmed.dropFirst(5).trimmingCharacters(in: .whitespacesAndNewlines)
+                    section = ""
+                } else if trimmed.hasPrefix("version:") {
+                    info.version = trimmed.dropFirst(8).trimmingCharacters(in: .whitespacesAndNewlines)
+                    section = ""
+                } else if trimmed == "dependencies:" {
+                    section = "deps"
+                } else if trimmed == "dev_dependencies:" {
+                    section = "dev_deps"
+                } else if trimmed == "environment:" {
+                    section = "env"
+                } else {
+                    section = ""
+                }
+            } else if indent == 2 {
+                if section == "env" && trimmed.hasPrefix("sdk:") {
+                    info.sdkConstraint = trimmed.dropFirst(4).trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+                } else if section == "deps", trimmed.contains(":"), !trimmed.hasPrefix("flutter:") {
+                    info.dependencyCount += 1
+                } else if section == "dev_deps", trimmed.contains(":") {
+                    info.devDependencyCount += 1
+                    if trimmed.hasPrefix("build_runner:") {
+                        info.usesBuildRunner = true
+                    }
+                }
+            }
+        }
+        return info
     }
 
     func gitFetch(for projectPath: String) {
@@ -1621,6 +1767,16 @@ final class ProjectManagementStore: ObservableObject {
                     )
                 }
 
+                // Save a local pre-pull snapshot so nothing on this Mac is ever lost
+                let prePullBak = storeFile.deletingLastPathComponent().appendingPathComponent("pm_store.pre-pull.bak.json")
+                if FileManager.default.fileExists(atPath: storeFile.path) {
+                    try? FileManager.default.removeItem(at: prePullBak)
+                    try? FileManager.default.copyItem(at: storeFile, to: prePullBak)
+                }
+
+                let localCloudConfig = config
+                let localCloneDir = await MainActor.run { self.data.defaultCloneDirectory }
+
                 let summary = try CloudBackupService.restorePortfolioBundle(
                     archiveData: archiveData,
                     isEncrypted: keyToFetch.hasSuffix(".enc"),
@@ -1633,6 +1789,12 @@ final class ProjectManagementStore: ObservableObject {
                     self.portfolioIsBusy = false
                     if summary.restoredWorkspace {
                         self.load()
+                        // Preserve this Mac's active cloud connection settings & clone directory
+                        self.data.cloudConfig = localCloudConfig
+                        if !localCloneDir.isEmpty {
+                            self.data.defaultCloneDirectory = localCloneDir
+                        }
+                        self.save()
                     }
                     let count = self.data.managedProjects.count
                     let missing = self.data.managedProjects.filter { !$0.existsLocally && $0.state != .archived }.count
@@ -1684,21 +1846,62 @@ final class ProjectManagementStore: ObservableObject {
         let fm = FileManager.default
         do {
             try fm.createDirectory(at: URL(fileURLWithPath: rootPath), withIntermediateDirectories: true)
-            if !fm.fileExists(atPath: targetURL.path) {
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-                proc.arguments = ["clone", project.gitRemoteURL, targetURL.path]
-                let errPipe = Pipe()
-                proc.standardOutput = Pipe()
-                proc.standardError = errPipe
-                try proc.run()
-                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                proc.waitUntilExit()
-                guard proc.terminationStatus == 0 else {
-                    let msg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "git clone failed"
-                    return .failure(NSError(domain: "PortfolioClone", code: 1, userInfo: [NSLocalizedDescriptionKey: msg]))
+
+            var needsClone = true
+            if fm.fileExists(atPath: targetURL.path) {
+                let gitDir = targetURL.appendingPathComponent(".git").path
+                if fm.fileExists(atPath: gitDir) {
+                    // Existing git repository: fast-forward pull latest changes safely
+                    _ = runGit(projectPath: targetURL.path, args: ["pull", "--ff-only"])
+                    needsClone = false
+                } else {
+                    let contents = (try? fm.contentsOfDirectory(atPath: targetURL.path)) ?? []
+                    if contents.isEmpty {
+                        try? fm.removeItem(at: targetURL)
+                    } else {
+                        return .failure(NSError(domain: "PortfolioClone", code: 2, userInfo: [
+                            NSLocalizedDescriptionKey: "Folder \(targetURL.path) already exists and is not empty. Use Relink Folder or choose a different Clone Folder."
+                        ]))
+                    }
                 }
             }
+
+            if needsClone {
+                func tryGitClone(_ url: String) -> (Int32, String) {
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+                    proc.arguments = ["clone", url, targetURL.path]
+                    var env = ProcessInfo.processInfo.environment
+                    env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+                    env["GIT_TERMINAL_PROMPT"] = "0"
+                    proc.environment = env
+                    let errPipe = Pipe()
+                    proc.standardOutput = Pipe()
+                    proc.standardError = errPipe
+                    do {
+                        try proc.run()
+                        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                        proc.waitUntilExit()
+                        return (proc.terminationStatus, String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+                    } catch {
+                        return (-1, error.localizedDescription)
+                    }
+                }
+
+                var (code, errMsg) = tryGitClone(project.gitRemoteURL)
+                // Automatic SSH -> HTTPS fallback on brand-new Macs without SSH keys yet
+                if code != 0 && project.gitRemoteURL.hasPrefix("git@") && !project.browserURL.isEmpty {
+                    try? fm.removeItem(at: targetURL)
+                    let httpsClone = project.browserURL.hasSuffix(".git") ? project.browserURL : project.browserURL + ".git"
+                    (code, errMsg) = tryGitClone(httpsClone)
+                }
+                guard code == 0 else {
+                    return .failure(NSError(domain: "PortfolioClone", code: 1, userInfo: [
+                        NSLocalizedDescriptionKey: errMsg.isEmpty ? "git clone failed" : errMsg
+                    ]))
+                }
+            }
+
             let hydrated = (try? CloudBackupService.hydrateStagedSecrets(projectID: project.id, into: targetURL.path)) ?? 0
             return .success(hydrated)
         } catch {

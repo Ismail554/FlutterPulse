@@ -5,6 +5,10 @@ enum ProjectCommand: String, CaseIterable, Identifiable {
     case pubGet = "flutter pub get"
     case analyze = "flutter analyze"
     case test = "flutter test"
+    case dartFix = "dart fix --apply"
+    case dartFormat = "dart format ."
+    case pubOutdated = "flutter pub outdated"
+    case buildRunner = "dart run build_runner"
     case clean = "flutter clean"
     case podInstall = "pod install"
 
@@ -238,12 +242,66 @@ final class OptimizerService: ObservableObject {
         }
     }
 
+    // MARK: - Daily Driver Routines (Start Session / End of Day Wrap-Up)
+
+    func startFlutterSession(projectPath: String, monitor: SystemMonitor, pmStore: ProjectManagementStore) {
+        let gradleAlreadyOptimized = monitor.flutterStatus.gradleOptimized
+        runAction(title: "Start Flutter Dev Session (8 GB Optimal)", monitor: monitor) {
+            var steps: [String] = []
+            if Self.exec("/usr/bin/pkill", ["-f", "flutter_tester"]).exitCode == 0 {
+                steps.append("Cleared stale flutter_tester")
+            }
+            if Self.exec("/usr/bin/pkill", ["-f", "analysis_server.dart.snapshot"]).exitCode == 0 {
+                steps.append("Reset Dart Analyzer")
+            }
+            let gr = Self.performStopGradleDaemons()
+            if gr.1.contains("Stopped") { steps.append("Reset idle Gradle daemons") }
+            if !gradleAlreadyOptimized {
+                let fm = FileManager.default
+                let gradleDir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".gradle")
+                let propsURL = gradleDir.appendingPathComponent("gradle.properties")
+                try? fm.createDirectory(at: gradleDir, withIntermediateDirectories: true)
+                let existing = (try? String(contentsOf: propsURL, encoding: .utf8)) ?? ""
+                if !existing.contains("org.gradle.jvmargs=") {
+                    let appended = existing + (existing.hasSuffix("\n") || existing.isEmpty ? "" : "\n")
+                        + "org.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=512m\norg.gradle.daemon=true\norg.gradle.parallel=true\norg.gradle.caching=true\n"
+                    try? appended.write(to: propsURL, atomically: true, encoding: .utf8)
+                    steps.append("Applied 2 GB Gradle cap")
+                }
+            }
+            if !projectPath.isEmpty {
+                let gitFetch = Self.exec("/usr/bin/git", ["-C", projectPath, "fetch", "--prune"])
+                if gitFetch.exitCode == 0 { steps.append("Fetched latest Git remote") }
+            }
+            return (true, steps.isEmpty ? "Environment already clean and ready for Flutter coding." : steps.joined(separator: " • "))
+        }
+        if !projectPath.isEmpty {
+            pmStore.refreshProjectContext(for: projectPath)
+            pmStore.scanSecrets(for: projectPath)
+        }
+    }
+
+    func endOfDayWrapUp(monitor: SystemMonitor) {
+        let sdk = monitor.flutterStatus.androidSdkPath
+        runAction(title: "End-of-Day Flutter Wrap-Up", monitor: monitor) {
+            let ios = Self.performShutdownSimulators()
+            let emu = Self.performKillAndroidEmulators(androidSdkPath: sdk)
+            let gradle = Self.performStopGradleDaemons()
+            let xcode = Self.performQuitXcode()
+            _ = Self.exec("/usr/bin/pkill", ["-f", "flutter_tester"])
+            return (true, "\(ios.1) • \(emu.1) • \(gradle.1) • \(xcode.1)")
+        }
+    }
+
     // MARK: - Flutter Config & Maintenance
 
     func toggleFlutterFlag(_ flag: String, enabled: Bool, monitor: SystemMonitor) {
         let arg = enabled ? "--enable-\(flag)" : "--no-enable-\(flag)"
         runAction(title: "Flutter Config \(arg)", monitor: monitor) {
-            let res = Self.exec("/opt/homebrew/bin/flutter", ["config", arg])
+            guard let flutterBin = Self.resolveBinary("flutter") else {
+                return (false, "Flutter CLI not found in Homebrew, FVM, or PATH.")
+            }
+            let res = Self.exec(flutterBin, ["config", arg])
             return (res.exitCode == 0, res.output.trimmingCharacters(in: .whitespacesAndNewlines))
         }
     }
@@ -288,7 +346,10 @@ final class OptimizerService: ObservableObject {
 
     func runFlutterDoctor(monitor: SystemMonitor) {
         runAction(title: "Run Flutter Doctor", monitor: monitor) {
-            let res = Self.exec("/opt/homebrew/bin/flutter", ["doctor"])
+            guard let flutterBin = Self.resolveBinary("flutter") else {
+                return (false, "Flutter CLI not found.")
+            }
+            let res = Self.exec(flutterBin, ["doctor"])
             return (res.exitCode == 0, res.output.isEmpty ? "Completed." : res.output)
         }
     }
@@ -312,20 +373,32 @@ final class OptimizerService: ObservableObject {
         projectOutput = "$ cd \(projectPath) && \(command.rawValue)\nRunning...\n"
 
         Task.detached(priority: .userInitiated) {
+            let flutterBin = Self.resolveBinary("flutter")
+            let dartBin = Self.resolveBinary("dart")
+            let podBin = Self.resolveBinary("pod")
+
             let res: (exitCode: Int32, output: String)
             switch command {
             case .pubGet:
-                res = Self.exec("/opt/homebrew/bin/flutter", ["pub", "get"], cwd: projectPath)
+                res = flutterBin.map { Self.exec($0, ["pub", "get"], cwd: projectPath) } ?? (-1, "Flutter binary not found.")
             case .analyze:
-                res = Self.exec("/opt/homebrew/bin/flutter", ["analyze"], cwd: projectPath)
+                res = flutterBin.map { Self.exec($0, ["analyze"], cwd: projectPath) } ?? (-1, "Flutter binary not found.")
             case .test:
-                res = Self.exec("/opt/homebrew/bin/flutter", ["test"], cwd: projectPath)
+                res = flutterBin.map { Self.exec($0, ["test"], cwd: projectPath) } ?? (-1, "Flutter binary not found.")
+            case .dartFix:
+                res = dartBin.map { Self.exec($0, ["fix", "--apply"], cwd: projectPath) } ?? (-1, "Dart binary not found.")
+            case .dartFormat:
+                res = dartBin.map { Self.exec($0, ["format", "."], cwd: projectPath) } ?? (-1, "Dart binary not found.")
+            case .pubOutdated:
+                res = flutterBin.map { Self.exec($0, ["pub", "outdated"], cwd: projectPath) } ?? (-1, "Flutter binary not found.")
+            case .buildRunner:
+                res = dartBin.map { Self.exec($0, ["run", "build_runner", "build", "--delete-conflicting-outputs"], cwd: projectPath) } ?? (-1, "Dart binary not found.")
             case .clean:
-                res = Self.exec("/opt/homebrew/bin/flutter", ["clean"], cwd: projectPath)
+                res = flutterBin.map { Self.exec($0, ["clean"], cwd: projectPath) } ?? (-1, "Flutter binary not found.")
             case .podInstall:
                 let iosDir = URL(fileURLWithPath: projectPath).appendingPathComponent("ios").path
                 if FileManager.default.fileExists(atPath: iosDir) {
-                    res = Self.exec("/opt/homebrew/bin/pod", ["install"], cwd: iosDir)
+                    res = podBin.map { Self.exec($0, ["install"], cwd: iosDir) } ?? (-1, "CocoaPods (`pod`) not found. Install via `brew install cocoapods`.")
                 } else {
                     res = (-1, "No ios/ folder found in \(projectPath).")
                 }
@@ -426,6 +499,28 @@ final class OptimizerService: ObservableObject {
         }
     }
 
+    nonisolated static func resolveBinary(_ name: String) -> String? {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        let searchDirs = [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "\(home)/fvm/default/bin",
+            "\(home)/development/flutter/bin",
+            "\(home)/flutter/bin",
+            "\(home)/.pub-cache/bin",
+            "/usr/bin",
+            "/bin"
+        ]
+        for dir in searchDirs {
+            let candidate = "\(dir)/\(name)"
+            if fm.isExecutableFile(atPath: candidate) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
     nonisolated static func exec(_ path: String, _ args: [String], cwd: String? = nil) -> (exitCode: Int32, output: String) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: path)
@@ -433,8 +528,11 @@ final class OptimizerService: ObservableObject {
         if let cwd {
             proc.currentDirectoryURL = URL(fileURLWithPath: cwd)
         }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
         var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(home)/fvm/default/bin:\(home)/development/flutter/bin:\(home)/flutter/bin:\(home)/.pub-cache/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        env["LANG"] = "en_US.UTF-8"
+        env["LC_ALL"] = "en_US.UTF-8"
         proc.environment = env
 
         let pipe = Pipe()

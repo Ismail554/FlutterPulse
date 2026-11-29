@@ -16,12 +16,12 @@ A native macOS menu bar app for Flutter developers — live system monitoring, r
 - **Thermal state monitoring** — detect throttling before it impacts builds
 - **Sparkline charts** — visual history of memory and CPU trends
 
-### 🚀 Smart Optimizer
+### 🚀 Smart Optimizer & Daily-Driver Flutter Routines
+- **Start Dev Session (8 GB Optimal)** — clears stale `flutter_tester` / Gradle daemons / Dart analyzer, enforces 2 GB Gradle cap, and fetches latest Git state
+- **End-of-Day Wrap-Up** — shuts down all iOS Simulators, Android Emulators, Gradle Daemons, and Xcode GUI cleanly
 - **One-click RAM recovery** — kill Xcode, simulators, Gradle daemons, Dart analyzers
-- **iOS Simulator management** — boot/shutdown devices, single-emulator guard
-- **Android/Gradle cleanup** — stop Gradle daemons, cap memory usage
-- **Flutter config toggles** — enable/disable platforms on the fly
-- **Project runner** — run Flutter commands (analyze, test, build) from the app
+- **iOS Simulator & Android AVD management** — live running-state detection, boot/shutdown, single-emulator guard
+- **Flutter Daily-Driver Runner & `pubspec.yaml` Inspector** — auto-discovers Flutter/Dart/Pod across Homebrew, FVM & custom paths; run `pub get`, `analyze`, `test`, `dart fix --apply`, `dart format .`, `pub outdated`, `build_runner`, `clean`, `pod install`, plus 1-click `+Build` / `+Patch` version bumping
 
 ### 📋 Project Manager
 - **Portable Portfolio & Cross-Device Switcher** — track all **Active**, **Recent**, **On Hold**, and **Archived** projects with pinned favorites, Git remote URLs, and 1-click **Sync All to Cloud** / **Pull on New Mac**; auto-clones missing projects into your new Mac's clone folder, automatically **remaps** all tasks/logs/R&D/meetings/links to the new local path, and auto-hydrates staged encrypted secrets (`.env`, Firebase configs, signing keys)
@@ -94,7 +94,8 @@ FlutterPulse/
 │   ├── AppIcon.icns                     # Custom Flutter-themed icon
 │   └── WebAdmin/index.html              # Single-page Web Admin Panel dashboard
 ├── Scripts/
-│   └── generate_icon.swift              # Programmatic icon generator
+│   ├── generate_icon.swift              # Programmatic icon generator
+│   └── deploy_webadmin_cloudflare.sh    # 1-command Cloudflare Pages (Free) Web Admin deploy
 ├── build.sh                             # Build & install script
 └── README.md
 ```

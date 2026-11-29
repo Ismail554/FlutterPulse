@@ -310,6 +310,7 @@
     <div class="sidebar-footer">
       <div><span class="live-dot"></span><span id="connStatus">Connected · localhost</span></div>
       <div id="flutterVer" class="mono" style="font-size:10.5px;">Flutter —</div>
+      <button class="btn btn-sm" style="margin-top:4px;justify-content:center;" onclick="configureRemoteAPI()">☁️ API / Cloudflare URL</button>
     </div>
   </aside>
 
@@ -372,6 +373,8 @@
               <div class="card-title">One-Click Optimization Actions</div>
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:8px;">
+              <button class="btn btn-primary" onclick="triggerOptimize('start_session')">🚀 Start Dev Session</button>
+              <button class="btn btn-success" onclick="triggerOptimize('end_of_day')">🌙 End-of-Day Wrap-Up</button>
               <button class="btn btn-primary" onclick="triggerOptimize('smart')">⚡ Smart RAM Optimize</button>
               <button class="btn" onclick="triggerOptimize('simulators')">📱 Shutdown iOS Sims</button>
               <button class="btn" onclick="triggerOptimize('android_gradle')">🤖 Stop Android &amp; Gradle</button>
@@ -470,13 +473,24 @@
 
         <div class="card">
           <div class="card-header">
-            <div class="card-title">Flutter Project Command Runner</div>
-            <span class="metric-sub mono" id="runnerPath">—</span>
+            <div>
+              <div class="card-title">Flutter Project Command Runner &amp; Pubspec</div>
+              <div class="metric-sub" id="pubspecMeta">—</div>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <button class="btn btn-sm" id="btnBumpBuild" style="display:none;" onclick="bumpPubspec('build')">+Build</button>
+              <button class="btn btn-sm" id="btnBumpPatch" style="display:none;" onclick="bumpPubspec('patch')">+Patch</button>
+              <span class="metric-sub mono" id="runnerPath">—</span>
+            </div>
           </div>
           <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
             <button class="btn btn-primary" onclick="runProjectCmd('flutter pub get')">flutter pub get</button>
             <button class="btn" onclick="runProjectCmd('flutter analyze')">flutter analyze</button>
             <button class="btn" onclick="runProjectCmd('flutter test')">flutter test</button>
+            <button class="btn" onclick="runProjectCmd('dart fix --apply')">dart fix --apply</button>
+            <button class="btn" onclick="runProjectCmd('dart format .')">dart format .</button>
+            <button class="btn" onclick="runProjectCmd('flutter pub outdated')">flutter pub outdated</button>
+            <button class="btn" onclick="runProjectCmd('dart run build_runner')">build_runner</button>
             <button class="btn" onclick="runProjectCmd('flutter clean')">flutter clean</button>
             <button class="btn" onclick="runProjectCmd('pod install')">pod install</button>
           </div>
@@ -763,16 +777,44 @@ const plus3Str = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
 ['tStart', 'lDate', 'mDate'].forEach(id => { const el = document.getElementById(id); if (el) el.value = todayStr; });
 if (document.getElementById('tDue')) document.getElementById('tDue').value = plus3Str;
 
+let apiBase = localStorage.getItem('fp_api_base') || '';
+let apiToken = localStorage.getItem('fp_api_token') || '';
+
+function configureRemoteAPI() {
+  const base = prompt('API Base URL (leave blank for localhost same-origin, or paste your Cloudflare Tunnel URL https://...trycloudflare.com):', apiBase);
+  if (base === null) return;
+  const tok = prompt('Optional X-FlutterPulse-Token (from FlutterPulse -> Optimize & Settings -> Web Admin Panel):', apiToken);
+  if (tok === null) return;
+  apiBase = base.trim().replace(/\/+$/, '');
+  apiToken = tok.trim();
+  localStorage.setItem('fp_api_base', apiBase);
+  localStorage.setItem('fp_api_token', apiToken);
+  toast(apiBase ? 'Connected to remote API: ' + apiBase : 'Switched to local same-origin API');
+  refreshAll();
+}
+
 async function api(method, url, body) {
   const opts = { method, headers: {} };
+  if (apiToken) opts.headers['X-FlutterPulse-Token'] = apiToken;
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
   }
-  const res = await fetch(url, opts);
+  const fullURL = (apiBase && url.startsWith('/')) ? (apiBase + url) : url;
+  const res = await fetch(fullURL, opts);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
   return data;
+}
+
+function jsArg(s) {
+  return JSON.stringify(String(s ?? '')).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+async function bumpPubspec(mode) {
+  await api('POST', '/api/pm/pubspec/bump', { mode });
+  toast('Bumped pubspec.yaml (' + mode + ')');
+  await refreshAll();
 }
 
 function toast(msg) {
@@ -927,6 +969,13 @@ function renderPM() {
   const gitBadge = pm.git && pm.git.isGitRepo ? ` · ⎇ ${pm.git.currentBranch}${pm.git.dirtyCount ? ` (${pm.git.dirtyCount} dirty)` : ''}` : '';
   document.getElementById('activeProjHeader').textContent = (pm.activeProjectName || 'No Project') + gitBadge;
   document.getElementById('runnerPath').textContent = pm.activeProjectPath || '—';
+
+  const pub = pm.pubspec || {};
+  document.getElementById('btnBumpBuild').style.display = pub.exists ? 'inline-flex' : 'none';
+  document.getElementById('btnBumpPatch').style.display = pub.exists ? 'inline-flex' : 'none';
+  document.getElementById('pubspecMeta').textContent = pub.exists
+    ? `${pub.packageName || 'Flutter App'} · v${pub.version || '?'} · ${pub.dependencyCount || 0} deps / ${pub.devDependencyCount || 0} dev${pub.usesBuildRunner ? ' · build_runner' : ''}`
+    : 'No pubspec.yaml in active folder';
 
   const tasks = pm.tasks || [];
   const done = tasks.filter(t => t.status === 'Completed').length;
@@ -1123,7 +1172,7 @@ function renderPM() {
         <div class="mono" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;">${o.key.endsWith('.enc') ? '🔒 ' : '☁️ '}${esc(o.key)}</div>
         <div class="metric-sub">${fmtBytes(o.sizeBytes)} · ${esc(o.lastModified)} · ${esc(o.bucketOrRepo)}</div>
       </div>
-      <button class="btn btn-sm" onclick="restoreCloud('${esc(o.key)}','${esc(o.provider)}','${esc(o.bucketOrRepo)}')">Restore</button>
+      <button class="btn btn-sm" onclick="restoreCloud(${jsArg(o.key)},${jsArg(o.provider)},${jsArg(o.bucketOrRepo)})">Restore</button>
     </div>
   `).join('') : '<div class="metric-sub">No remote snapshots loaded yet. Click "Test &amp; List Remote" or upload a backup.</div>';
 
@@ -1472,7 +1521,7 @@ function renderPortfolio() {
       ${p.notes ? `<div class="metric-sub">${esc(p.notes)}</div>` : ''}
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         ${p.existsLocally ? `
-          <button class="btn btn-primary btn-sm" onclick="openPortfolioProject('${esc(p.localPath)}')">Open Workspace</button>
+          <button class="btn btn-primary btn-sm" onclick="openPortfolioProject(${jsArg(p.localPath)})">Open Workspace</button>
         ` : `
           ${p.gitRemoteURL ? `<button class="btn btn-primary btn-sm" onclick="cloneProject('${p.id}')">${p.stagedSecretsCount > 0 ? '⬇ Clone & Restore Secrets' : '⬇ Clone to This Mac'}</button>` : ''}
           <button class="btn btn-sm" onclick="relinkProject('${p.id}')">Relink Local Folder</button>

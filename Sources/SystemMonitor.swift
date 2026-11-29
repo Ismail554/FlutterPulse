@@ -324,12 +324,19 @@ final class SystemMonitor: ObservableObject {
         ].compactMap { $0 }
         s.androidSdkPath = androidCandidates.first(where: { fm.fileExists(atPath: $0) })
 
-        let versionJsonPath = "/opt/homebrew/share/flutter/bin/cache/flutter.version.json"
-        if let data = fm.contents(atPath: versionJsonPath),
+        let versionCandidates = [
+            "/opt/homebrew/share/flutter/bin/cache/flutter.version.json",
+            "/usr/local/share/flutter/bin/cache/flutter.version.json",
+            home.appendingPathComponent("fvm/default/bin/cache/flutter.version.json").path,
+            home.appendingPathComponent("development/flutter/bin/cache/flutter.version.json").path,
+            home.appendingPathComponent("flutter/bin/cache/flutter.version.json").path
+        ]
+        if let foundPath = versionCandidates.first(where: { fm.fileExists(atPath: $0) }),
+           let data = fm.contents(atPath: foundPath),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             s.flutterVersion = (obj["frameworkVersion"] as? String) ?? "Installed"
             s.dartVersion = (obj["dartSdkVersion"] as? String) ?? ""
-        } else if fm.fileExists(atPath: "/opt/homebrew/bin/flutter") {
+        } else if OptimizerService.resolveBinary("flutter") != nil {
             s.flutterVersion = "Installed"
         } else {
             s.flutterVersion = "Not Found"
@@ -387,16 +394,18 @@ final class SystemMonitor: ObservableObject {
             }
         }
 
-        // Android AVDs (from ~/.android/avd/*.ini)
+        // Android AVDs (from ~/.android/avd/*.ini) with live running check
+        let runningPs = runSync("/bin/ps", args: ["-axo", "command"])
         let avdDir = home.appendingPathComponent(".android/avd")
         if let files = try? fm.contentsOfDirectory(at: avdDir, includingPropertiesForKeys: nil) {
             for f in files where f.pathExtension == "ini" {
                 let name = f.deletingPathExtension().lastPathComponent
+                let booted = runningPs.contains("-avd \(name)") || runningPs.contains("@\(name)")
                 devices.append(SimulatorDevice(
                     id: name,
                     name: name.replacingOccurrences(of: "_", with: " "),
                     runtime: "Android AVD",
-                    isBooted: false,
+                    isBooted: booted,
                     platform: .android
                 ))
             }

@@ -283,6 +283,51 @@ struct ProjectManagementView: View {
                     .padding(6)
                 }
 
+                // Flutter pubspec.yaml Daily-Driver Health Card
+                if pmStore.pubspec.exists {
+                    GroupBox("Flutter Project (pubspec.yaml)") {
+                        HStack(spacing: 12) {
+                            Image(systemName: "swift") // Flutter/App metadata icon
+                                .foregroundStyle(.blue)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 8) {
+                                    Text(pmStore.pubspec.packageName.isEmpty ? activeProjectName : pmStore.pubspec.packageName)
+                                        .font(.callout.weight(.semibold))
+                                    if !pmStore.pubspec.version.isEmpty {
+                                        Text("v\(pmStore.pubspec.version)")
+                                            .font(.caption.monospaced().weight(.semibold))
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(Color.blue.opacity(0.14), in: Capsule())
+                                            .foregroundStyle(.blue)
+                                    }
+                                    if pmStore.pubspec.usesBuildRunner {
+                                        Text("build_runner")
+                                            .font(.caption2)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1)
+                                            .background(Color.purple.opacity(0.14), in: Capsule())
+                                            .foregroundStyle(.purple)
+                                    }
+                                }
+                                Text("Dependencies: \(pmStore.pubspec.dependencyCount) · Dev: \(pmStore.pubspec.devDependencyCount)" + (pmStore.pubspec.sdkConstraint.isEmpty ? "" : " · Dart SDK \(pmStore.pubspec.sdkConstraint)"))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("+Build") {
+                                pmStore.bumpPubspecVersion(for: activeProjectPath, mode: "build")
+                            }
+                            .controlSize(.small)
+                            Button("+Patch") {
+                                pmStore.bumpPubspecVersion(for: activeProjectPath, mode: "patch")
+                            }
+                            .controlSize(.small)
+                        }
+                        .padding(6)
+                    }
+                }
+
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 12)], spacing: 12) {
                     PMStatCard(title: "Pending", value: "\(pending)", color: .orange, icon: "clock")
                     PMStatCard(title: "Upcoming", value: "\(upcoming)", color: .blue, icon: "calendar")
